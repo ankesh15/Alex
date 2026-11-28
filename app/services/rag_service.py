@@ -5,6 +5,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session
 from langchain_core.messages import BaseMessage
 from app.config import settings
+from app.core.telemetry import measure, model_usage
 from app.core import llm as llm_core
 from app.models.audit_log import AgentAuditLog
 from app.services.vector_store import VectorStoreService
@@ -35,6 +36,7 @@ class RAGService:
     """
 
     @classmethod
+    @measure("alex_retrieval_duration_seconds")
     def retrieve_context(
         cls,
         db: Session,
@@ -92,7 +94,9 @@ class RAGService:
         Invokes Gemini with the prompt and extracts the clean text and token usage.
         """
         try:
-            chat_llm = llm if llm is not None else llm_core.get_llm(temperature=0.0)
+            chat_llm = llm if llm is not None else llm_core.get_llm(
+                temperature=0.0, max_tokens=settings.CHAT_MAX_OUTPUT_TOKENS,
+            )
             response = chat_llm.invoke(prompt)
             return llm_core.parse_llm_response(response)
         except Exception as e:
@@ -143,22 +147,14 @@ class RAGService:
         Safely records query execution and token metrics to AgentAuditLog.
         """
         try:
-            keep_text = False
-            if chat_id:
-                from app.models.conversation import Conversation
-                keep_text = db.query(Conversation.id).filter(
-                    Conversation.id == chat_id, Conversation.user_id == user_id,
-                    Conversation.deleted_at.is_(None)
-                ).with_for_update().first() is not None
             tokens = token_usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            model_usage(tokens)
             audit_record = AgentAuditLog(
                 task_id=task_id,
                 user_id=user_id,
                 chat_id=chat_id,
                 module_name="rag",
                 status=status,
-                input_data=json.dumps({"question": question}) if keep_text else None,
-                output_result=json.dumps({"answer": answer[:500]}) if keep_text else None,
                 prompt_tokens=tokens.get("prompt_tokens", 0),
                 completion_tokens=tokens.get("completion_tokens", 0),
                 total_tokens=tokens.get("total_tokens", 0)
@@ -196,7 +192,7 @@ class RAGService:
         initial = cls.initial_state(question, document_id, chat_id, top_k, threshold, history, filters)
         if chat_id and not document_id:
             initial["workspace_id"] = conversation_workspace(db, chat_id, user_id)
-            db.commit()
+        db.commit()
         final_state = rag_graph.invoke(initial)
 
         if snapshot:

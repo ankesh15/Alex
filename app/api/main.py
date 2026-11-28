@@ -1,20 +1,26 @@
 import os
 import asyncio
+from hmac import compare_digest
+from pathlib import Path
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from app.core.passwords import PasswordHashBusy
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.api.v1.router import api_router
-from app.core.db import SessionLocal, init_db
+from app.api.middleware import OperationalMiddleware
+from app.core.db import SessionLocal, engine, init_db
+from app.core.telemetry import configure_logging, metrics
 from app.services.document_ingestion import DocumentWorker
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_logging()
     os.makedirs(settings.STORAGE_DIR, exist_ok=True)
     init_db()
     worker = DocumentWorker(SessionLocal) if settings.DOCUMENT_WORKER_ENABLED else None
@@ -30,9 +36,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
-    description="Alex — AI Knowledge & Research Assistant API",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=None if settings.APP_ENV == "production" else "/docs",
+    redoc_url=None if settings.APP_ENV == "production" else "/redoc",
+    openapi_url=None if settings.APP_ENV == "production" else "/openapi.json",
     lifespan=lifespan
 )
 
@@ -40,31 +46,19 @@ app = FastAPI(
 cors_origins = settings.cors_origins
 allow_origins = cors_origins
 
+app.add_middleware(OperationalMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allow_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-CSRF-Token", "traceparent"],
+    expose_headers=["X-Request-ID", "Retry-After"],
+    max_age=600,
 )
 
 # Register API Router
 app.include_router(api_router, prefix=settings.API_V1_STR)
-
-
-@app.middleware("http")
-async def private_api_responses(request: Request, call_next):
-    size = request.headers.get("content-length", "")
-    max_length = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024 + 64 * 1024
-    if (request.method == "POST" and request.url.path == settings.API_V1_STR + "/documents/upload"
-            and size.isdigit() and (len(size) > 10 or int(size) > max_length)):
-        response = JSONResponse(status_code=413, content={"detail": "Upload request exceeds the size limit."})
-    else:
-        response = await call_next(request)
-    if request.url.path.startswith(settings.API_V1_STR + "/"):
-        response.headers.setdefault("Cache-Control", "no-store")
-        response.headers["X-Content-Type-Options"] = "nosniff"
-    return response
 
 
 @app.exception_handler(RequestValidationError)
@@ -98,3 +92,25 @@ def health_check():
 @app.get("/health", tags=["Health Check"])
 def health():
     return {"status": "ok"}
+
+
+@app.get("/ready", include_in_schema=False)
+def ready():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1")).scalar_one()
+        path = Path(settings.STORAGE_DIR)
+        if not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK) or not os.statvfs(path).f_bavail:
+            raise OSError
+    except (OSError, SQLAlchemyError):
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return {"status": "ready"}
+
+
+@app.get("/metrics", include_in_schema=False)
+def scrape_metrics(request: Request):
+    expected = settings.METRICS_TOKEN
+    if not expected or not compare_digest(request.headers.get("authorization", "").encode(),
+                                          f"Bearer {expected}".encode()):
+        raise HTTPException(404, "Not found.")
+    return Response(metrics.prometheus(), media_type="text/plain; version=0.0.4")

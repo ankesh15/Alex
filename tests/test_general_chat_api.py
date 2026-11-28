@@ -1,10 +1,30 @@
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from app.api.dependencies import get_db
 from app.api.main import app
+from app.models.user import AuthRateLimit
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def rate_limit_store(monkeypatch):
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    AuthRateLimit.__table__.create(engine)
+
+    def session():
+        with Session(engine) as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, session)
+    yield
+    engine.dispose()
 
 
 def test_general_chat_success():

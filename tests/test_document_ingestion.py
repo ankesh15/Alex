@@ -25,7 +25,7 @@ def enqueue(client, filename="notes.txt", data=b"Phase one durable upload", chat
 def test_upload_queues_without_parser_and_deduplicates_within_owner_and_scope(env):
     alice, _ = signup()
     bob, _ = signup("bob@example.test")
-    with patch("app.services.document_ingestion.DocumentProcessor.extract_text") as extract:
+    with patch("app.services.document_processor.DocumentProcessor.extract_text") as extract:
         first = enqueue(alice)
         assert first.status_code == 201
         assert first.json()["status"] == "PENDING" and first.json()["processing_progress"] == 0
@@ -58,7 +58,7 @@ def test_processing_progress_failure_retry_and_isolation(env):
         assert detail["status"] == "PROCESSING" and detail["processing_progress"] == 10
         raise ValueError("local path and raw content")
 
-    with patch("app.services.document_ingestion.DocumentProcessor.extract_text", side_effect=fail_after_claim):
+    with patch("app.services.document_processor.DocumentProcessor.extract_text", side_effect=fail_after_claim):
         assert process_next(env[0])
     failed = alice.get(route).json()
     assert failed["status"] == "FAILED" and "local path" not in failed["error_message"]

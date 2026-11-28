@@ -188,7 +188,11 @@ def test_deletion_removes_messages_documents_embeddings_and_scrubs_linked_audit(
     other_document = upload(client, other)
     with env[0]() as db:
         file = Path(settings.STORAGE_DIR) / db.get(Document, document).stored_filename
-        assert db.query(AgentAuditLog).filter_by(chat_id=identifier).one().input_data is not None
+        audit = db.query(AgentAuditLog).filter_by(chat_id=identifier).one()
+        assert audit.input_data is None and audit.output_result is None
+        audit.input_data = "legacy question"
+        audit.output_result = "legacy answer"
+        db.commit()
     assert file.exists()
     result = client.delete(f'/api/v1/conversations/{identifier}')
     assert result.status_code == 200 and result.json()['cleanup_pending'] == 0
@@ -300,7 +304,7 @@ def test_upload_finishing_after_deletion_is_rejected(env):
     result = client.post('/api/v1/documents/upload', data={'chat_id': identifier},
                          files={'file': ('late.txt', b'Late uploaded text', 'text/plain')})
     assert result.status_code == 201
-    with patch('app.services.document_ingestion.DocumentProcessor.extract_text', side_effect=extraction):
+    with patch('app.services.document_processor.DocumentProcessor.extract_text', side_effect=extraction):
         assert process_next(env[0])
     with env[0]() as db:
         assert db.query(Document).filter_by(chat_id=identifier).count() == 0

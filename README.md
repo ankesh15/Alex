@@ -110,8 +110,8 @@ reclaimed, and completed chunks and vectors become searchable in one transaction
 
 - Python 3.11 or newer.
 - Node.js 22 and npm.
-- Docker with Docker Compose v2, or an existing PostgreSQL instance with pgvector.
-- A Google Gemini API key for live answers.
+- Docker with Docker Compose 2.24 or later, or an existing PostgreSQL instance with pgvector.
+- A Google Gemini API key or a configured Chat Completions-compatible model for live answers.
 
 The first embedding request may download the FastEmbed model. Subsequent requests
 reuse its local cache.
@@ -123,7 +123,7 @@ git clone https://github.com/ankesh15/Alex.git
 cd Alex
 python3 -m venv venv
 source venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.lock
 cp .env.example .env
 ```
 
@@ -159,8 +159,9 @@ python -m app.core.migrate
 uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-The migration command applies migrations 001–005 and the additive workspace table migration. Run it before starting an upgraded
-installation. API startup rejects a partially migrated schema.
+The migration command bootstraps PostgreSQL and applies the additive workspace and SQL migrations.
+API startup rejects a partially migrated schema. To run the API, worker, and database together,
+run `docker compose up --build -d` instead of starting PostgreSQL and the API separately.
 
 ### 3. Start the frontend
 
@@ -182,6 +183,7 @@ use one hostname consistently in the frontend URL, API URL, and allowed origins 
 | API documentation | [localhost:8000/docs](http://localhost:8000/docs) |
 | Alternative API documentation | [localhost:8000/redoc](http://localhost:8000/redoc) |
 | Liveness endpoint | [localhost:8000/health](http://localhost:8000/health) |
+| Readiness endpoint | [localhost:8000/ready](http://localhost:8000/ready) |
 
 Create an account and start a conversation in **Ask Alex**. Use the composer to switch between
 General Chat, Document Research, and a specific indexed file. Open **Research** inside a workspace
@@ -383,9 +385,9 @@ and backup copies require a separate operational retention policy. See the
 Run backend checks from the repository root with the virtual environment active:
 
 ```bash
-python -m pip install pytest pytest-cov flake8 httpx
+python -m pip install -r requirements.lock pytest pytest-cov flake8
 python -m pytest tests/ -v --cov=app --cov-report=term-missing
-python -m flake8 app --jobs=1 --count --select=E9,F63,F7,F82 --show-source --statistics
+python -m flake8 app tests evaluation --jobs=1 --count --select=E9,F63,F7,F82 --show-source --statistics
 ```
 
 Most tests use SQLite with mocked Gemini calls. Embedding tests require a cached or
@@ -416,6 +418,9 @@ backend Python environment. Run these commands from `frontend/`.
 npx playwright install chromium
 npm run test:e2e
 ```
+
+CI runs these checks, Python linting, dependency scans, a Git secrets scan, and a
+Docker build. See [Contributing](CONTRIBUTING.md) for development guidance.
 
 ### RAG evaluation
 
@@ -462,54 +467,12 @@ comparisons remain unmeasured.
 
 ## Deployment
 
-### Backend
-
-The [Dockerfile](Dockerfile) builds the FastAPI service, and [railway.json](railway.json)
-configures Railway database migrations, startup, and liveness checks. Provision
-PostgreSQL with pgvector and a persistent document-storage volume.
-
-Before rolling out an upgraded backend:
-
-1. Back up the database and document storage using your operational procedures.
-2. Configure the intended database credentials and persistent `STORAGE_DIR`.
-3. Railway runs `python -m app.core.migrate` as a pre-deploy command before starting
-   the new API. For other hosts, run the command in the release environment yourself.
-4. Set `APP_ENV=production`, `SESSION_COOKIE_SECURE=true`, trusted frontend origins,
-   and HTTPS. The container listens on the supplied `PORT` (default `8000`).
-
-Migrations 001–005 are additive and repeatable. Migration 005 adds document index
-versions, fingerprints, model names, source metadata, and re-index status. It adds
-chunk sections, locations, and versions, plus persisted filters and filter keys for
-conversation turns. It creates a weighted full-text GIN index and a partial index for
-ready documents by owner and conversation. Index creation can block writes on populated
-tables. Schedule the migration accordingly. Existing owned documents stay searchable as
-version 0. Re-index them to populate structure, metadata, deterministic chunk IDs, and
-PDF locations. Legacy vectors without a recorded model are assumed to use the deployment's
-existing embedding model. Changing the model at the same dimension requires re-indexing
-legacy documents. Changing the vector dimension requires a separate schema migration.
-Phase 3 creates three workspace tables without altering existing conversation or document
-rows. See the workspace migration and provider setup in the [Phase 3 guide](docs/phase3-research.md).
-
-Docker Compose is a development stack with bind mounts and a reload-enabled web
-service. If running its API container, configure `DATABASE_URL` to use the `postgres`
-service hostname rather than `localhost`.
-Run the migration command inside the configured web image before starting the API.
-
-Run at least one ingestion-enabled API process. Replicas that process or serve the same
-documents need access to the same persistent `STORAGE_DIR`. Configure any reverse proxy
-to forward SSE without buffering and allow connections up to the chat stream timeout.
-
-### Frontend
-
-For Vercel, use `frontend` as the project root, `npm run build` as the build command,
-and `dist` as the output directory. Set `VITE_API_URL` to the backend's public origin.
-[frontend/vercel.json](frontend/vercel.json) contains SPA rewrites.
-
-Prefer same-site custom domains or a same-origin API proxy for cookie authentication.
-Cross-site deployments require `SESSION_COOKIE_SAMESITE=none` and Secure cookies;
-browser third-party-cookie policies may still block sessions.
-
-`GET /health` is a liveness endpoint, not a continuous database-readiness check.
+The [production operations guide](docs/production.md) covers Railway and Vercel setup,
+database migrations, backup and recovery, monitoring, capacity limits, and troubleshooting.
+Start from the [production environment template](.env.production.example).
+The backend image runs as an unprivileged user. The deployment uses
+`GET /ready` for database and storage readiness and `GET /health` for liveness.
+Docker Compose is for local development.
 
 ## Project structure
 
@@ -528,7 +491,7 @@ Alex/
 │   ├── src/services/          # Credentialed API client
 │   ├── src/state/             # Conversation workspace controller and React hook
 │   └── tests/                 # API and workspace regression tests
-├── migrations/                # Additive SQL migrations 001–005
+├── migrations/                # Additive SQL migrations
 ├── evaluation/                # Gold cases, RAG metrics, and PostgreSQL plan benchmark
 ├── tests/                     # Backend unit and integration tests
 ├── docs/                      # Architecture decisions and implementation reports

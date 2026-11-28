@@ -64,7 +64,7 @@ def hybrid_statement(db, question, original, document_id, chat_id, user_id, filt
 
 
 def hybrid_search(db, question, original, document_id, chat_id, user_id, filters, threshold, workspace_id=None):
-    vector = EmbeddingService.embed_text(question)
+    vector = EmbeddingService.embed_query(question, user_id)
     rows = hybrid_statement(db, question, original, document_id, chat_id, user_id, filters, threshold,
                             vector, workspace_id).all()
     vector_hits, text_hits = [], []

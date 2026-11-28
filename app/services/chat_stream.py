@@ -20,6 +20,7 @@ from app.api.schemas import ChatStreamRequest
 from app.config import settings
 from app.core import llm
 from app.core.model_provider import model_capabilities
+from app.core.telemetry import metrics, model_usage
 from app.core.auth import utc
 from app.models.conversation import ConversationTurn
 from app.services.authorization import conversation_workspace, owned_conversation, owned_document
@@ -178,6 +179,8 @@ def _save(bind, generation: Generation, answer, citations, usage, status):
         if snapshot.scope != "general":
             RAGService.log_audit(db, str(uuid4()), generation.question, answer, usage, status,
                                  snapshot.user_id, snapshot.chat_id)
+        else:
+            model_usage(usage)
         return result
 
 
@@ -198,16 +201,21 @@ async def generation_events(bind, generation: Generation | dict):
             async for event in events:
                 yield event
     except TimeoutError:
+        metrics.increment("alex_stream_failures_total", cause="timeout")
         yield _event("error", {"message": "Generation timed out. Please retry.", "retryable": True})
     except ConversationConflict:
+        metrics.increment("alex_stream_failures_total", cause="revision_conflict")
         yield _event("error", {"message": "Conversation changed. Retry to check for a saved answer, or reload it.",
                                "retryable": True})
     except IncompleteResearchReport:
+        metrics.increment("alex_stream_failures_total", cause="incomplete_report")
         yield _event("error", {"message": "The model stopped before completing the report. Try a narrower objective.",
                                "retryable": True})
     except SQLAlchemyError:
+        metrics.increment("alex_stream_failures_total", cause="database")
         yield _event("error", {"message": "Chat storage is unavailable. Please retry.", "retryable": True})
     except Exception as exc:
+        metrics.increment("alex_stream_failures_total", cause="upstream")
         logger.warning("Chat stream %s failed (%s)", generation.request_id, type(exc).__name__)
         yield _event("error", {"message": "Alex could not finish the answer. Please retry.", "retryable": True})
 
@@ -247,7 +255,8 @@ async def _generate(bind, generation: Generation):
         received_text = False
         total_chars = 0
         sanitizer = CitationStream(citations) if snapshot.scope != "general" else None
-        model = llm.get_llm(temperature=0.0, **({"max_tokens": state["output_tokens"]} if deep else {}))
+        output_limit = state["output_tokens"] if deep else settings.CHAT_MAX_OUTPUT_TOKENS
+        model = llm.get_llm(temperature=0.0, max_tokens=output_limit)
         async with aclosing(model.astream(state["prompt"])) as stream:
             async for chunk in stream:
                 if deep and str(chunk.response_metadata.get("finish_reason", "")).upper() in {
@@ -259,8 +268,8 @@ async def _generate(bind, generation: Generation):
                 if "\x00" in delta:
                     raise ValueError("Model returned no usable answer.")
                 total_chars += len(delta)
-                if deep and total_chars > state["output_tokens"] * 12:
-                    raise ValueError("The research response exceeded its output limit.")
+                if total_chars > output_limit * 12:
+                    raise ValueError("The model response exceeded its output limit.")
                 received_text = received_text or bool(delta.strip())
                 if sanitizer:
                     delta = sanitizer.push(delta)
@@ -306,8 +315,12 @@ async def with_heartbeats(events):
                     async for event in events:
                         await queue.put(event)
         except TimeoutError:
+            metrics.increment("alex_stream_failures_total", cause="timeout")
             detail = {"message": "Generation timed out. Retry to check for a saved answer.", "retryable": True}
             await queue.put(_event("error", detail))
+        except asyncio.CancelledError:
+            metrics.increment("alex_stream_failures_total", cause="cancelled")
+            raise
         await queue.put(None)
 
     producer = asyncio.create_task(produce())

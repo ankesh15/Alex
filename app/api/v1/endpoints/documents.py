@@ -1,6 +1,7 @@
 import uuid
 import json
 import logging
+import os
 import shutil
 from pathlib import Path
 from typing import Optional
@@ -9,9 +10,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
 from app.config import settings
 from app.api.dependencies import get_db
-from app.core.auth import AuthContext, get_current_user
+from app.core.auth import AuthContext, get_current_user, throttle_operation
+from app.core.telemetry import event
 from app.services.authorization import owned_conversation, owned_document, documents_in_active_conversations, personal_documents
-from app.services.document_processor import DocumentProcessor, PdfPreviewBusy
+from app.services.document_processor import PdfPreviewBusy
+from app.services.document_sandbox import render_pdf_page
 from app.services.document_storage import (
     cleanup_document_files, inspect_upload, safe_file_path, stage_document_deletion,
 )
@@ -28,16 +31,26 @@ def _store_upload(db: Session, document: Document, file: UploadFile, file_path: 
     db.add(document)
     db.flush()
     created_file = False
+    commit_started = False
     try:
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file.file.seek(0)
         with file_path.open("xb") as stored_file:
             created_file = True
             shutil.copyfileobj(file.file, stored_file)
+            stored_file.flush()
+            os.fsync(stored_file.fileno())
+        if os.name == "posix":
+            directory = os.open(file_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        commit_started = True
         db.commit()
     except Exception as exc:
         db.rollback()
-        if created_file:
+        if created_file and not commit_started:
             try:
                 file_path.unlink(missing_ok=True)
             except OSError:
@@ -55,6 +68,7 @@ def upload_document(
     db: Session = Depends(get_db),
     user: AuthContext = Depends(get_current_user),
 ):
+    throttle_operation(db, user.user_id, "document", settings.DOCUMENT_REQUESTS_PER_MINUTE)
     try:
         extension, size, digest = inspect_upload(file.file, file.filename, settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024)
     except OverflowError as exc:
@@ -85,6 +99,7 @@ def upload_document(
             if existing is None:
                 raise
         else:
+            event("document_enqueued", job_id=identifier)
             return document
 
     response.status_code = status.HTTP_200_OK
@@ -94,6 +109,7 @@ def upload_document(
 @router.post("/{document_id}/retry", response_model=DocumentResponse, status_code=status.HTTP_202_ACCEPTED)
 def retry_document(document_id: str, db: Session = Depends(get_db),
                    user: AuthContext = Depends(get_current_user)):
+    throttle_operation(db, user.user_id, "document", settings.DOCUMENT_REQUESTS_PER_MINUTE)
     document = owned_document(db, document_id, user.user_id, lock=True)
     if document.status == "FAILED":
         path = safe_file_path(document.stored_filename)
@@ -115,6 +131,7 @@ def retry_document(document_id: str, db: Session = Depends(get_db),
 @router.post("/{document_id}/reindex", response_model=DocumentResponse, status_code=status.HTTP_202_ACCEPTED)
 def reindex_document(document_id: str, db: Session = Depends(get_db),
                      user: AuthContext = Depends(get_current_user)):
+    throttle_operation(db, user.user_id, "document", settings.DOCUMENT_REQUESTS_PER_MINUTE)
     document = owned_document(db, document_id, user.user_id, lock=True)
     if document.status != "READY":
         raise HTTPException(409, "Only ready documents can be re-indexed.")
@@ -136,6 +153,7 @@ def reindex_document(document_id: str, db: Session = Depends(get_db),
 @router.get("/{document_id}/pages/{page_number}", response_class=Response)
 def pdf_page(document_id: str, page_number: int, db: Session = Depends(get_db),
              user: AuthContext = Depends(get_current_user)):
+    throttle_operation(db, user.user_id, "render", settings.PDF_REQUESTS_PER_MINUTE)
     document = owned_document(db, document_id, user.user_id)
     if document.status != "READY" or document.file_type != "pdf" or page_number < 1:
         raise HTTPException(404, "PDF page not found.")
@@ -144,7 +162,7 @@ def pdf_page(document_id: str, page_number: int, db: Session = Depends(get_db),
         raise HTTPException(404, "PDF page not found.")
     db.commit()
     try:
-        image = DocumentProcessor.render_pdf_page(path, page_number)
+        image = render_pdf_page(path, page_number)
     except PdfPreviewBusy as exc:
         raise HTTPException(503, "PDF processing is busy. Please retry.", headers={"Retry-After": "1"}) from exc
     except (IndexError, FileNotFoundError) as exc:

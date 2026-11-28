@@ -1,37 +1,65 @@
+x-alex: &alex
+  image: alex-local:development
+  build: .
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    APP_ENV: development
+    SESSION_COOKIE_SECURE: "false"
+    SESSION_COOKIE_SAMESITE: lax
+    DATABASE_URL: "postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgrespassword}@postgres:5432/${POSTGRES_DB:-alex_db}"
+    STORAGE_DIR: /app/storage/documents
+    DOCUMENT_WORKER_ENABLED: "false"
+  volumes:
+    - document_data:/app/storage/documents
+    - embedding_cache:/app/cache/fastembed
+
 services:
-  # 0. PostgreSQL Database for Audit Logs & RAG Vector Storage
   postgres:
     image: pgvector/pgvector:pg16
-    container_name: alex_postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-alex_db}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 10
 
-  # FastAPI API and ingestion worker
-  web:
-    build: .
-    container_name: alex_fastapi
-    command: uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --reload
-    volumes:
-      - .:/app
-    ports:
-      - "8000:8000"
-    env_file:
-      - .env
+  migrate:
+    <<: *alex
+    command: ["python", "-m", "app.core.migrate"]
+    healthcheck:
+      disable: true
     depends_on:
       postgres:
         condition: service_healthy
 
+  web:
+    <<: *alex
+    ports:
+      - "127.0.0.1:${ALEX_API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *alex
+    command: ["python", "-m", "app.worker"]
+    stop_grace_period: 45s
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   postgres_data:
+  document_data:
+  embedding_cache:

@@ -6,6 +6,9 @@ from app.core.llm import general_prompt
 from app.services.conversation_memory import ConversationMemory, ConversationConflict
 from app.api.dependencies import get_db
 from app.core.auth import AuthContext, get_current_user
+from app.core.auth import throttle_operation
+from app.config import settings
+from app.core.telemetry import model_usage
 from app.services.authorization import owned_document
 from app.api.schemas import (
     ChatRequest,
@@ -24,6 +27,8 @@ router = APIRouter()
 def stream_chat(request: ChatStreamRequest, db: Session = Depends(get_db),
                 user: AuthContext = Depends(get_current_user)):
     generation = prepare(db, request, user.user_id)
+    if not isinstance(generation, dict):
+        throttle_operation(db, user.user_id, "chat", settings.CHAT_REQUESTS_PER_MINUTE)
     bind = db.get_bind()
     db.commit()
     return StreamingResponse(with_heartbeats(generation_events(bind, generation)), media_type="text/event-stream",
@@ -48,6 +53,7 @@ def chat_with_documents(
         )
 
     try:
+        throttle_operation(db, user.user_id, "chat", settings.CHAT_REQUESTS_PER_MINUTE)
         if request.document_id:
             owned_document(db, request.document_id, user.user_id, request.chat_id)
         result = RAGService.run_rag(
@@ -86,9 +92,11 @@ def general_chat(request: GeneralChatRequest, db: Session = Depends(get_db),
         )
 
     try:
+        throttle_operation(db, user.user_id, "chat", settings.CHAT_REQUESTS_PER_MINUTE)
         snapshot = ConversationMemory.load(db, request.chat_id, "general", user_id=user.user_id) if request.chat_id else None
         prompt = general_prompt(request.question.strip(), snapshot.messages if snapshot else ())
         answer, token_usage = RAGService.generate_answer(prompt)
+        model_usage(token_usage)
         if snapshot:
             ConversationMemory.save(
                 db, snapshot, request.question.strip(), answer, [], token_usage,

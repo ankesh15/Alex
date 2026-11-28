@@ -31,6 +31,11 @@ class Settings(BaseSettings):
 
     # Database Config
     DATABASE_URL: str = Field(default="postgresql://postgres:postgrespassword@postgres:5432/alex_db")
+    MIGRATION_DATABASE_URL: str = ""
+    DB_POOL_SIZE: int = Field(default=5, ge=1, le=50)
+    DB_MAX_OVERFLOW: int = Field(default=5, ge=0, le=50)
+    DB_POOL_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=30)
+    DB_STATEMENT_TIMEOUT_MS: int = Field(default=15000, ge=1000, le=120000)
 
     # CORS Configuration
     ALLOWED_ORIGINS: str = Field(default="http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173")
@@ -42,11 +47,29 @@ class Settings(BaseSettings):
     DOCUMENT_WORKER_ENABLED: bool = True
     DOCUMENT_LEASE_SECONDS: int = Field(default=900, ge=60, le=7200)
     DOCUMENT_MAX_TEXT_CHARS: int = Field(default=4000000, ge=1000, le=20000000)
+    DOCUMENT_MAX_PDF_PAGES: int = Field(default=1000, ge=1, le=5000)
+    DOCUMENT_PARSE_TIMEOUT_SECONDS: int = Field(default=30, ge=2, le=120)
+    DOCUMENT_PARSE_MEMORY_MB: int = Field(default=768, ge=192, le=4096)
+    DOCUMENT_MAX_PARSER_PROCESSES: int = Field(default=2, ge=1, le=8)
+    DOCUMENT_ISOLATE_PARSERS: bool | None = None
+    DOCUMENT_RETRY_BASE_SECONDS: int = Field(default=15, ge=1, le=600)
+    DOCUMENT_RETRY_LIMIT: int = Field(default=3, ge=1, le=10)
     CHAT_STREAM_TIMEOUT_SECONDS: int = Field(default=180, ge=15, le=900)
+    CHAT_MAX_OUTPUT_TOKENS: int = Field(default=4096, ge=256, le=32768)
+    REQUEST_BODY_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=300)
+    REQUEST_MAX_JSON_BYTES: int = Field(default=131072, ge=32768, le=1048576)
+    MAX_ACTIVE_CHATS: int = Field(default=16, ge=1, le=200)
+    MAX_ACTIVE_UPLOADS: int = Field(default=4, ge=1, le=64)
+    CHAT_REQUESTS_PER_MINUTE: int = Field(default=30, ge=1, le=500)
+    DOCUMENT_REQUESTS_PER_MINUTE: int = Field(default=15, ge=1, le=500)
+    PDF_REQUESTS_PER_MINUTE: int = Field(default=60, ge=1, le=500)
+    METRICS_TOKEN: str = ""
 
     # RAG Vector & Embedding Config
     EMBEDDING_MODEL: str = Field(default="BAAI/bge-small-en-v1.5")
     EMBEDDING_DIMENSION: int = Field(default=384, ge=1, le=16000)
+    EMBEDDING_CACHE_ENTRIES: int = Field(default=256, ge=0, le=4096)
+    EMBEDDING_CACHE_TTL_SECONDS: int = Field(default=300, ge=1, le=3600)
     CHUNK_SIZE: int = Field(default=1000, ge=1, le=100000)
     CHUNK_OVERLAP: int = Field(default=150, ge=0)
     RAG_TOP_K: int = Field(default=5, ge=1, le=100)
@@ -74,6 +97,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_auth_security(self):
+        if self.APP_ENV == "production":
+            db = urlsplit(self.DATABASE_URL)
+            if ("DATABASE_URL" not in self.model_fields_set
+                    or db.scheme not in {"postgres", "postgresql", "postgresql+psycopg2"}
+                    or not db.hostname or not db.path.strip("/")):
+                raise ValueError("Production requires an explicit PostgreSQL DATABASE_URL.")
         if self.LLM_PROVIDER == "compatible":
             endpoint = urlsplit(self.COMPATIBLE_LLM_URL)
             if (endpoint.scheme not in {"https", "http"} or not endpoint.hostname
@@ -86,11 +115,23 @@ class Settings(BaseSettings):
             raise ValueError("Research output limit must be smaller than half the research token budget.")
         if self.CHUNK_OVERLAP >= self.CHUNK_SIZE:
             raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
-        if "*" in self.cors_origins:
-            raise ValueError("Cookie authentication requires explicit CORS origins, not a wildcard.")
+        for origin in self.cors_origins:
+            parts = urlsplit(origin)
+            if (parts.scheme not in {"http", "https"} or not parts.hostname
+                    or parts.path or parts.query or parts.fragment or parts.username is not None
+                    or "*" in origin or any(char.isspace() for char in origin)):
+                raise ValueError("Cookie authentication requires explicit CORS origins.")
+            if self.APP_ENV == "production" and parts.scheme != "https":
+                raise ValueError("Production CORS origins require HTTPS.")
         if (self.APP_ENV == "production" or self.SESSION_COOKIE_SAMESITE == "none") and not self.SESSION_COOKIE_SECURE:
             raise ValueError("Production and SameSite=None sessions require Secure cookies.")
+        if self.METRICS_TOKEN and len(self.METRICS_TOKEN) < 24:
+            raise ValueError("METRICS_TOKEN must contain at least 24 characters.")
         return self
+
+    @property
+    def isolate_documents(self) -> bool:
+        return self.APP_ENV == "production" if self.DOCUMENT_ISOLATE_PARSERS is None else self.DOCUMENT_ISOLATE_PARSERS
 
     @property
     def cors_origins(self) -> List[str]:

@@ -3,23 +3,31 @@ import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
 from threading import Event, Thread
+from time import monotonic
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, delete, or_, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, defer
 
 from app.config import settings
+from app.core.telemetry import event, job_id, metrics
 from app.models.conversation import Conversation
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
+from app.models.user import AuthRateLimit, UserSession
 from app.services.chunking_service import ChunkingService
-from app.services.document_processor import DocumentProcessor
+from app.services.document_processor import PdfPreviewBusy
+from app.services.document_sandbox import extract_upload
 from app.services.document_storage import safe_file_path
 from app.services.embedding_service import EmbeddingService
 
 logger = logging.getLogger(__name__)
-MAX_ATTEMPTS = 3
 EMBEDDING_BATCH_SIZE = 64
+
+
+class TransientIngestionError(Exception):
+    pass
 
 
 def _lease_deadline(now):
@@ -43,14 +51,17 @@ def _claim(session_factory):
         Conversation.deleted_at.is_(None),
     ).exists()
     with session_factory() as db:
-        candidate = (db.query(Document).filter(eligible, Document.user_id.is_not(None),
+        candidate = (db.query(Document).options(defer(Document.extracted_text))
+                     .filter(eligible, Document.user_id.is_not(None),
                                                or_(Document.chat_id.is_(None), active_chat))
                      .order_by(Document.updated_at, Document.id).with_for_update(skip_locked=True).first())
         if candidate is None:
             return None
-        if candidate.processing_attempts >= MAX_ATTEMPTS:
+        if candidate.processing_attempts >= settings.DOCUMENT_RETRY_LIMIT:
             _fail(candidate, "Processing was interrupted repeatedly. Retry the document when ready.")
             db.commit()
+            metrics.increment("alex_document_jobs_total", outcome="retry_exhausted")
+            event("document_retry_exhausted", job_id=candidate.id)
             return None
         lease = str(uuid4())
         if candidate.status == "READY":
@@ -68,7 +79,7 @@ def _claim(session_factory):
 
 
 def _leased(db: Session, document_id: str, lease: str):
-    return db.query(Document).filter_by(id=document_id, processing_lease=lease).filter(or_(
+    return db.query(Document).options(defer(Document.extracted_text)).filter_by(id=document_id, processing_lease=lease).filter(or_(
         Document.status == "PROCESSING", and_(Document.status == "READY", Document.reindex_status == "PROCESSING"),
     ))
 
@@ -96,7 +107,7 @@ def _finish(session_factory, document_id, lease, pages, chunks, embeddings, fing
     with session_factory() as db:
         document = _leased(db, document_id, lease).with_for_update().first()
         if document is None:
-            return
+            return False
         version = document.index_version + 1
         db.query(DocumentChunk).filter_by(document_id=document_id).delete(synchronize_session=False)
         db.add_all([
@@ -115,6 +126,7 @@ def _finish(session_factory, document_id, lease, pages, chunks, embeddings, fing
         document.processing_progress = 100
         document.processing_lease = document.processing_lease_until = None
         db.commit()
+        return True
 
 
 def _chunk_id(document_id, fingerprint, chunk):
@@ -134,27 +146,30 @@ def _process(session_factory, document_id, lease, stored_filename, file_type, kn
     profile = [2, digest, file_type, settings.EMBEDDING_MODEL, settings.EMBEDDING_DIMENSION,
                settings.CHUNK_SIZE, settings.CHUNK_OVERLAP]
     fingerprint = hashlib.sha256(json.dumps(profile).encode()).hexdigest()
-    pages = DocumentProcessor.extract_text(str(path), file_type)
+    pages = extract_upload(str(path), file_type)
     if sum(len(page["text"]) for page in pages) > settings.DOCUMENT_MAX_TEXT_CHARS:
         raise ValueError("Document exceeds the extracted text limit.")
     for page in pages:
         page["text"] = page["text"].replace("\x00", "")
     if not _progress(session_factory, document_id, lease, 35):
-        return
+        return False
     chunks = ChunkingService.split_pages(pages)
     if not chunks:
         raise ValueError("No searchable text.")
     embeddings = []
     for index in range(0, len(chunks), EMBEDDING_BATCH_SIZE):
         if not _progress(session_factory, document_id, lease, 50 + 45 * index // len(chunks)):
-            return
+            return False
         texts = [f"{item['section']}\n{item['content']}" if item["section"] else item["content"]
                  for item in chunks[index:index + EMBEDDING_BATCH_SIZE]]
-        vectors = EmbeddingService.embed_texts(texts)
+        try:
+            vectors = EmbeddingService.embed_texts(texts)
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            raise TransientIngestionError from exc
         if len(texts) != len(vectors):
             raise ValueError("Embedding batch was incomplete.")
         embeddings.extend(vectors)
-    _finish(session_factory, document_id, lease, pages, chunks, embeddings, fingerprint)
+    return _finish(session_factory, document_id, lease, pages, chunks, embeddings, fingerprint)
 
 
 def process_next(session_factory) -> bool:
@@ -162,16 +177,48 @@ def process_next(session_factory) -> bool:
     if job is None:
         return False
     document_id, lease, *_ = job
+    token = job_id.set(document_id)
+    start = monotonic()
     try:
-        _process(session_factory, *job)
+        outcome = "processed" if _process(session_factory, *job) else "lease_lost"
+        metrics.increment("alex_document_jobs_total", outcome=outcome)
+        event("document_job_finished", outcome=outcome)
     except Exception as exc:
-        logger.warning("Document processing failed for %s (%s)", document_id, type(exc).__name__)
+        outcome = "failed"
         with session_factory() as db:
             document = _leased(db, document_id, lease).with_for_update().first()
-            if document:
-                _fail(document, "Could not extract and index this file. Check its contents or retry processing.")
+            if document is None:
+                outcome = "lease_lost"
+            else:
+                retryable = isinstance(exc, (PdfPreviewBusy, TransientIngestionError, SQLAlchemyError))
+                if retryable and document.processing_attempts < settings.DOCUMENT_RETRY_LIMIT:
+                    delay = min(900, settings.DOCUMENT_RETRY_BASE_SECONDS * 2**(document.processing_attempts - 1))
+                    document.processing_lease = None
+                    document.processing_lease_until = datetime.now(timezone.utc) + timedelta(seconds=delay)
+                    document.error_message = None
+                    outcome = "retry_scheduled"
+                else:
+                    _fail(document, "Could not extract and index this file. Check its contents or retry processing.")
                 db.commit()
+        metrics.increment("alex_document_jobs_total", outcome=outcome)
+        event("document_job_error", outcome=outcome, error_type=type(exc).__name__)
+    finally:
+        metrics.observe("alex_document_job_duration_seconds", monotonic() - start)
+        job_id.reset(token)
     return True
+
+
+def _prune_auth_state(session_factory):
+    now = datetime.now(timezone.utc)
+    with session_factory() as db:
+        for model, key, expired_at, cutoff in (
+            (AuthRateLimit, AuthRateLimit.key, AuthRateLimit.window_start, now - timedelta(days=1)),
+            (UserSession, UserSession.token_hash, UserSession.expires_at, now),
+        ):
+            batch = (select(key).where(expired_at < cutoff).order_by(expired_at).limit(1000)
+                     .with_for_update(skip_locked=True))
+            db.execute(delete(model).where(key.in_(batch)).execution_options(synchronize_session=False))
+        db.commit()
 
 
 class DocumentWorker:
@@ -184,11 +231,24 @@ class DocumentWorker:
         self._thread.start()
 
     def stop(self):
-        self._stop.set()
+        self.request_stop()
         self._thread.join(timeout=3)
 
+    def request_stop(self):
+        self._stop.set()
+
+    def run_foreground(self):
+        self._run()
+
     def _run(self):
+        next_prune = monotonic()
         while not self._stop.is_set():
+            if monotonic() >= next_prune:
+                try:
+                    _prune_auth_state(self._session_factory)
+                except SQLAlchemyError as exc:
+                    event("auth_cleanup_unavailable", level=logging.WARNING, error_type=type(exc).__name__)
+                next_prune = monotonic() + 60
             try:
                 if process_next(self._session_factory):
                     continue

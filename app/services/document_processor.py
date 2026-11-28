@@ -132,8 +132,10 @@ class DocumentProcessor:
         return {"pdf": cls._extract_pdf, "docx": cls._extract_docx, "txt": cls._extract_txt}[normalized](file_path)
 
     @staticmethod
-    def _extract_pdf(file_path: str) -> list[dict]:
+    def _extract_pdf(file_path: str, max_pages: int = 1000, max_chars: int = 4000000) -> list[dict]:
         with _pdf_lock, pymupdf.open(file_path) as document:
+            if document.needs_pass or len(document) > max_pages:
+                raise ValueError("PDF is encrypted or exceeds the page limit.")
             outline: dict[int, list[tuple[int, str]]] = {}
             for level, title, page_number in document.get_toc():
                 title = title.replace("\x00", "").strip()[:1024]
@@ -142,10 +144,14 @@ class DocumentProcessor:
             metadata = _metadata({key: (document.metadata or {}).get(key)
                                   for key in ("title", "author", "subject", "keywords")})
             pages, headings = [], []
+            remaining = max_chars
             for page_number, page in enumerate(document, 1):
                 blocks = _pdf_blocks(page, infer_headings=not outline)
                 extracted = {"text": "\n".join(block["text"] for block in blocks), "blocks": blocks,
                              "page_number": page_number}
+                remaining -= len(extracted["text"])
+                if remaining < 0:
+                    raise ValueError("PDF exceeds the extracted text limit.")
                 if outline:
                     bookmarks = outline.get(page_number, [])
                     extracted["outline"] = _pdf_outline_blocks(blocks, bookmarks, headings)

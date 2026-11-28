@@ -1,16 +1,19 @@
 """Apply the additive database migrations before a production deployment."""
 from contextlib import contextmanager
 from pathlib import Path
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy import inspect
-from app.core.db import engine
+from app.config import settings
+from app.core.db import Base, engine, normalize_database_url
 
 
 @contextmanager
 def _migration_connection(db_engine: Engine):
     with db_engine.begin() as connection:
         if connection.dialect.name == "postgresql":
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+            connection.exec_driver_sql("SET LOCAL statement_timeout = 0")
             # Serialize check-and-create DDL when two releases run migrations together.
             connection.exec_driver_sql("SELECT pg_advisory_xact_lock(294331990)")
             # Restrict unqualified DDL and optional-table checks to the active schema.
@@ -152,6 +155,32 @@ def migrate_phase3(db_engine: Engine = engine) -> None:
             model.__table__.create(connection, checkfirst=True)
 
 
+def migrate_operational(db_engine: Engine = engine) -> None:
+    migrate_phase3(db_engine)
+    with _migration_connection(db_engine) as connection:
+        if connection.dialect.name == "postgresql":
+            connection.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+            schema = connection.exec_driver_sql("SELECT current_schema()").scalar_one()
+            connection.exec_driver_sql("""
+                SELECT set_config('search_path',
+                    quote_ident(current_schema()) || ',' || quote_ident(n.nspname), true)
+                FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+                WHERE e.extname = 'vector'
+            """)
+            Base.metadata.create_all(connection.execution_options(schema_translate_map={None: schema}))
+            path = Path(__file__).resolve().parents[2] / "migrations" / "006_operations.sql"
+            connection.exec_driver_sql(path.read_text(encoding="utf-8"))
+        else:
+            Base.metadata.create_all(connection)
+            connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_auth_rate_limits_window_start "
+                                       "ON auth_rate_limits (window_start)")
+
+
 if __name__ == "__main__":
-    migrate_phase3()
+    migrator = (create_engine(normalize_database_url(settings.MIGRATION_DATABASE_URL), hide_parameters=True,
+                              connect_args={"connect_timeout": 5}) if settings.MIGRATION_DATABASE_URL else engine)
+    try:
+        migrate_operational(migrator)
+    finally:
+        migrator.dispose()
     print("ALEX database migrations applied successfully.")

@@ -83,7 +83,7 @@ class VectorStoreService:
         if not query.strip():
             return []
         limit = settings.RAG_TOP_K if top_k is None else top_k
-        vector = EmbeddingService.embed_text(query)
+        vector = EmbeddingService.embed_query(query, user_id)
         if db.get_bind().dialect.name == "postgresql":
             distance = DocumentChunk.embedding.cosine_distance(vector)
             results = (authorized.options(*evidence_columns()).add_columns(distance)

@@ -28,3 +28,6 @@ fastembed>=0.2.0
 
 # FastAPI test client
 httpx>=0.27.0
+
+# Optional tracing exporters can attach to the application through this API.
+opentelemetry-api>=1.40.0

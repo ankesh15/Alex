@@ -29,7 +29,7 @@ export default defineConfig({
     {
       cwd: '..',
       command: `"${python}" -m app.core.migrate && "${python}" -m uvicorn app.api.main:app --host 127.0.0.1 --port 18000 --no-access-log`,
-      url: 'http://127.0.0.1:18000/health',
+      url: 'http://127.0.0.1:18000/ready',
       timeout: 120_000,
       env: {
         APP_ENV: 'test',

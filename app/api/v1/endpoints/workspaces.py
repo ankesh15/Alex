@@ -8,14 +8,16 @@ from sqlalchemy.orm import Session, defer
 
 from app.api.dependencies import get_db
 from app.api.schemas import ConversationRename, DocumentResponse
-from app.core.auth import AuthContext, get_current_user
+from app.core.auth import AuthContext, get_current_user, throttle_operation
+from app.config import settings
 from app.models.conversation import Conversation, ConversationTurn
 from app.models.document import Document
 from app.models.workspace import ResearchWorkspace, WorkspaceConversation, WorkspaceNote
 from app.services.authorization import owned_workspace, workspace_chat_ids, documents_in_active_conversations
 from app.services.conversation_service import ConversationService
 from app.services.document_storage import cleanup_document_files
-from app.services.document_processor import DocumentProcessor, PdfPreviewBusy
+from app.services.document_processor import PdfPreviewBusy
+from app.services.document_sandbox import render_report
 
 router = APIRouter()
 REPORT_SCOPES = ("deep", "deep:web")
@@ -202,8 +204,9 @@ def export_report(workspace_id: UUID, report_id: UUID, format: str,
     if format == "md":
         media = "text/markdown"
     elif format == "pdf":
+        throttle_operation(db, user.user_id, "render", settings.PDF_REQUESTS_PER_MINUTE)
         try:
-            contents = DocumentProcessor.render_report(contents)
+            contents = render_report(contents)
         except PdfPreviewBusy as exc:
             raise HTTPException(503, "PDF processing is busy. Retry export shortly.",
                                 headers={"Retry-After": "1"}) from exc
