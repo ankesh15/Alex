@@ -49,7 +49,7 @@ def exchange(turn: ConversationTurn, revision: int) -> dict:
     return {"revision": revision, "messages": [
         {**common, "id": f"{turn.id}:user", "role": "user", "content": turn.question},
         {**common, "id": f"{turn.id}:assistant", "role": "assistant", "content": turn.answer,
-         "citations": turn.citations, "tokenUsage": turn.token_usage},
+         "answer_version": turn.stream_request_id, "citations": turn.citations, "tokenUsage": turn.token_usage},
     ]}
 
 

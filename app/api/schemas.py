@@ -81,6 +81,7 @@ class DocumentListResponse(BaseModel):
 
 class DocumentDetailResponse(DocumentResponse):
     page_count: int = 0
+    preview_text: str | None = None
 
 
 # Chat & RAG Schemas

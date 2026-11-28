@@ -177,16 +177,31 @@ def list_documents(
 
 
 @router.get("/{document_id}", response_model=DocumentDetailResponse)
-def get_document(document_id: str, db: Session = Depends(get_db),
+def get_document(document_id: str, preview: bool = False, db: Session = Depends(get_db),
                  user: AuthContext = Depends(get_current_user)):
     doc = owned_document(db, document_id, user.user_id)
     page_count = 0
+    preview_text = None
     if doc.extracted_text:
         try:
             pages = json.loads(doc.extracted_text)
+        except (ValueError, TypeError):
+            pages = []
+        if isinstance(pages, list):
             page_count = len(pages)
-        except Exception:
-            page_count = 0
+            if preview and doc.status == "READY" and doc.file_type in {"txt", "docx"}:
+                remaining = 6000
+                for page in pages:
+                    part = page.get("text") if isinstance(page, dict) else None
+                    if not isinstance(part, str) or not part.strip():
+                        continue
+                    if preview_text:
+                        remaining -= 2
+                        preview_text += "\n\n"
+                    preview_text = (preview_text or "") + part[:remaining]
+                    remaining -= len(part)
+                    if remaining <= 2:
+                        break
 
     return DocumentDetailResponse(
         id=doc.id,
@@ -202,7 +217,8 @@ def get_document(document_id: str, db: Session = Depends(get_db),
         error_message=doc.error_message,
         created_at=doc.created_at,
         updated_at=doc.updated_at,
-        page_count=page_count
+        page_count=page_count,
+        preview_text=preview_text,
     )
 
 

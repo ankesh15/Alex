@@ -24,7 +24,7 @@ export function createConversationWorkspace({ api, userId, storage = null, works
     throughTurn: null, olderLoading: false, isSending: false, isUploading: false,
     creating: false, mutationId: null, documentsLoading: false, documentsError: null, notice: null,
     busyIds: [], cleanupRetryId: null,
-    generationIssue: null, researchProgress: null, pendingScopeDocumentId: null, maxUploadSizeMb: null,
+    generationIssue: null, researchProgress: null, researchSteps: [], pendingScopeDocumentId: null, maxUploadSizeMb: null,
   };
   const patch = values => {
     if (!alive) return;
@@ -38,7 +38,7 @@ export function createConversationWorkspace({ api, userId, storage = null, works
   const reset = values => patch({ active: null, messages: [], documents: [], attachedFiles: [], scope: 'general',
     historyError: null, beforeTurn: null, throughTurn: null, olderLoading: false, documentsError: null,
     isSending: false, isUploading: false, documentsLoading: false, generationIssue: null,
-    pendingScopeDocumentId: null, researchProgress: null, ...values });
+    pendingScopeDocumentId: null, researchProgress: null, researchSteps: [], ...values });
   const unique = items => [...new Map(items.map(item => [item.id, item])).values()];
 
   async function runGeneration(operation, onAccepted) {
@@ -54,7 +54,7 @@ export function createConversationWorkspace({ api, userId, storage = null, works
       ? base.map(message => message.id === assistantId ? assistant : message)
       : [...base, { id: `pending-${requestId}:user`, role: 'user', content: payload.question, attachments, optimistic: true }, assistant];
     onAccepted?.();
-    patch({ messages, isSending: true, generationIssue: null, researchProgress: null, busyIds: [...busy.keys()], notice: null });
+    patch({ messages, isSending: true, generationIssue: null, researchProgress: null, researchSteps: [], busyIds: [...busy.keys()], notice: null });
 
     let answer = '';
     let scheduled = null;
@@ -79,7 +79,11 @@ export function createConversationWorkspace({ api, userId, storage = null, works
 
     try {
       const result = await api.streamChat(payload, onDelta, abort.signal, progress => {
-        if (current(token)) patch({ researchProgress: progress });
+        if (!current(token)) return;
+        const steps = state.researchSteps;
+        const previous = steps.at(-1);
+        const timeline = previous?.stage === progress.stage ? [...steps.slice(0, -1), progress] : [...steps, progress];
+        patch({ researchProgress: progress, researchSteps: timeline.slice(-20) });
       });
       cancelPublish();
       if (current(token)) {

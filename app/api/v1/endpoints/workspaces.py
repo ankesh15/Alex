@@ -4,10 +4,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import Field, field_validator
 from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.api.dependencies import get_db
-from app.api.schemas import ConversationRename
+from app.api.schemas import ConversationRename, DocumentResponse
 from app.core.auth import AuthContext, get_current_user
 from app.models.conversation import Conversation, ConversationTurn
 from app.models.document import Document
@@ -110,16 +110,15 @@ def delete_workspace(workspace_id: UUID, db: Session = Depends(get_db), user: Au
     return {"id": identifier, "cleanup_pending": pending}
 
 
-@router.get("/{workspace_id}/documents")
+@router.get("/{workspace_id}/documents", response_model=list[DocumentResponse])
 def list_workspace_documents(workspace_id: UUID, db: Session = Depends(get_db),
                              user: AuthContext = Depends(get_current_user)):
     identifier = str(workspace_id)
     owned_workspace(db, identifier, user.user_id)
-    rows = (db.query(Document.id, Document.filename, Document.chat_id, Document.status)
+    return (db.query(Document).options(defer(Document.extracted_text))
             .filter(Document.user_id == user.user_id, Document.chat_id.in_(workspace_chat_ids(identifier, user.user_id)),
                     documents_in_active_conversations(user.user_id), Document.status != "DELETING")
             .order_by(Document.created_at.desc()).all())
-    return [{"id": row.id, "filename": row.filename, "chat_id": row.chat_id, "status": row.status} for row in rows]
 
 
 @router.get("/{workspace_id}/notes")

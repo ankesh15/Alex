@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import CopyButton from './CopyButton';
 
+const MathMarkdown = lazy(() => import('./MathMarkdown').catch(() => ({ default: ReactMarkdown })));
 const CodeTokens = lazy(() => import('./CodeTokens').catch(() => ({ default: ({ text }) => text })));
 
 function CodeBlock({ node, children }) {
@@ -11,7 +12,7 @@ function CodeBlock({ node, children }) {
   const text = code.children.map(child => child.value || '').join('').replace(/\n$/, '');
   const language = code.properties.className?.find(name => name.startsWith('language-'))?.slice(9);
   return <div className="code-block">
-    <div className="flex items-center justify-between gap-3 px-4 py-1.5 border-b border-slate-200 text-xs text-slate-500">
+    <div className="code-block-header">
       <span className="truncate font-mono">{language || 'Code'}</span>
       <CopyButton text={text} label="Copy code" />
     </div>
@@ -33,7 +34,7 @@ function safeUrl(url) {
 const components = {
   h1: ({ children }) => <h2>{children}</h2>,
   pre: CodeBlock,
-  a: ({ children, href, node, ...props }) => href
+  a: ({ children, href, node: _node, ...props }) => href
     ? <a {...props} href={href} target={href.startsWith('#') ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>
     : <span>{children}</span>,
   img: ({ alt }) => alt || null,
@@ -64,11 +65,14 @@ export default React.memo(function MessageContent({ content, citations = [], onC
   const renderer = { ...components, a: props => {
     const label = props.href?.match(/^#alex-source-(S\d+)$/)?.[1];
     if (sources.has(label)) return <button type="button" aria-label={`Open source ${label}`}
-      className="mx-0.5 inline rounded border border-sky-200 bg-sky-50 px-1.5 text-xs font-semibold text-sky-800"
-      onClick={() => onCitation(sources.get(label))}>{label}</button>;
+      className="inline-citation"
+      onClick={() => onCitation?.(sources.get(label))}>{label}</button>;
     return <components.a {...props} />;
   } };
+  const props = { remarkPlugins: plugins, components: renderer, urlTransform: safeUrl, children: content };
+  const hasMath = content?.includes('$$') || content?.includes('```math') || /\$(?![\s$])[^$\n]*\S\$/.test(content || '');
+  const markdown = <ReactMarkdown {...props} />;
   return <div className="message-content">
-    <ReactMarkdown remarkPlugins={plugins} components={renderer} urlTransform={safeUrl}>{content}</ReactMarkdown>
+    {hasMath ? <Suspense fallback={markdown}><MathMarkdown {...props} /></Suspense> : markdown}
   </div>;
 });

@@ -138,7 +138,14 @@ def test_workspace_notes_chats_reports_and_exports_are_isolated(env, monkeypatch
                                                 "expected_revision": 0, "question": "Borrow report."}).status_code == 404
 
     root = f"/api/v1/workspaces/{own}"
-    assert [item["filename"] for item in alice.get(root + "/documents").json()] == ["owned-guide.txt"]
+    documents = alice.get(root + "/documents").json()
+    assert [item["filename"] for item in documents] == ["owned-guide.txt"]
+    assert documents[0]["file_type"] == "txt" and documents[0]["processing_progress"] == 100
+    assert "extracted_text" not in documents[0] and "stored_filename" not in documents[0]
+    assert bob.get(root + "/documents").status_code == 404
+    assert alice.post(f"/api/v1/documents/{documents[0]['id']}/reindex").status_code == 202
+    reindex = alice.get(root + "/documents").json()[0]
+    assert reindex["status"] == "READY" and reindex["reindex_status"] == "PENDING" and reindex["processing_progress"] == 0
     report = alice.get(root + "/reports").json()[0]
     assert report["id"] == answer["turn_id"]
     report_url = root + f"/reports/{report['id']}"

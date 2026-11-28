@@ -109,7 +109,7 @@ reclaimed, and completed chunks and vectors become searchable in one transaction
 ### Prerequisites
 
 - Python 3.11 or newer.
-- Node.js 18 or newer and npm.
+- Node.js 22 and npm.
 - Docker with Docker Compose v2, or an existing PostgreSQL instance with pgvector.
 - A Google Gemini API key for live answers.
 
@@ -173,8 +173,8 @@ cp .env.example .env
 npm run dev
 ```
 
-The frontend example sets `VITE_API_URL=http://localhost:8000`. Use `localhost`
-consistently in the frontend URL, API URL, and allowed origins for local cookie authentication.
+The frontend example uses Vite’s local `/api` proxy. If you set `VITE_API_URL` directly,
+use one hostname consistently in the frontend URL, API URL, and allowed origins for local cookies.
 
 | Service | Local address |
 | --- | --- |
@@ -183,8 +183,12 @@ consistently in the frontend URL, API URL, and allowed origins for local cookie 
 | Alternative API documentation | [localhost:8000/redoc](http://localhost:8000/redoc) |
 | Liveness endpoint | [localhost:8000/health](http://localhost:8000/health) |
 
-Create an account, start a conversation, and choose **General**, **All Documents**, or
-a specific attached document in the composer. Use **Chat history** to return to earlier work.
+Create an account and start a conversation in **Ask Alex**. Use the composer to switch between
+General Chat, Document Research, and a specific indexed file. Open **Research** inside a workspace
+to run Deep Research and **Workspaces** to manage notes and preview or export reports.
+Search conversation titles from the sidebar or press **Ctrl/⌘+K**. The **Sources** panel
+opens evidence and file previews beside your chat. The account menu opens Settings, where
+you can choose a light, dark, or system theme.
 
 ## Configuration
 
@@ -399,13 +403,19 @@ Frontend checks, from `frontend/`:
 
 ```bash
 npm test
+npm run lint
 npm run build
 ```
 
-Coverage includes authentication, ownership, memory isolation, pagination, deletion,
-reopening, and stale asynchronous responses. There is currently no frontend lint
-script. GitHub Actions runs backend lint, tests with PostgreSQL and pgvector, Docker
-build validation, and frontend tests and build.
+The browser suite exercises real cookie sessions, SSE cancellation, ingestion, citations,
+report export, and cross-user access against local PostgreSQL and a deterministic model.
+Set `ALEX_E2E_DATABASE_URL` to a disposable `alex_memory_test*` database and activate the
+backend Python environment. Run these commands from `frontend/`.
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
 
 ### RAG evaluation
 

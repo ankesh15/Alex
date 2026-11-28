@@ -110,7 +110,8 @@ class ConversationService:
         return {"chat_id": chat_id, "turns": [
             {"id": turn.id, "turn_number": turn.turn_number, "scope": turn.scope,
              "question": turn.question, "answer": turn.answer, "citations": turn.citations,
-             "token_usage": turn.token_usage, "status": turn.status, "created_at": turn.created_at}
+             "answer_version": turn.stream_request_id, "token_usage": turn.token_usage,
+             "status": turn.status, "created_at": turn.created_at}
             for turn in reversed(page)
         ], "next_before_turn": page[-1].turn_number if len(rows) > limit else None, "through_turn": upper}
 
@@ -125,7 +126,7 @@ class ConversationService:
             messages.extend([
                 {**common, "id": f"{turn['id']}:user", "role": "user", "content": turn["question"]},
                 {**common, "id": f"{turn['id']}:assistant", "role": "assistant", "content": turn["answer"],
-                 "citations": turn["citations"], "tokenUsage": turn["token_usage"]},
+                 "answer_version": turn["answer_version"], "citations": turn["citations"], "tokenUsage": turn["token_usage"]},
             ])
         return {**history, "messages": messages}
 

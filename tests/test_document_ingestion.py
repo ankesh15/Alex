@@ -113,3 +113,17 @@ def test_postgres_concurrent_workers_claim_a_job_once(pg_engine):
         assert document.processing_attempts == 1
         session.delete(document)
         session.commit()
+
+
+def test_document_preview_is_opt_in_bounded_and_owned(env):
+    alice, _ = signup()
+    bob, _ = signup("preview-bob@example.test")
+    text = ("Research evidence. " * 400).encode()
+    identifier = enqueue(alice, "preview.txt", text).json()["id"]
+    assert process_next(env[0])
+    route = f"/api/v1/documents/{identifier}"
+    assert alice.get(route).json()["preview_text"] is None
+    preview = alice.get(route, params={"preview": "true"})
+    assert preview.status_code == 200
+    assert preview.json()["preview_text"] == text.decode()[:6000]
+    assert bob.get(route, params={"preview": "true"}).status_code == 404

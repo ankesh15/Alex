@@ -60,7 +60,7 @@ export async function signUp(email, password) {
   return rememberSession(await request('/auth/signup', { method: 'POST', body: { email, password }, protectedRequest: false }));
 }
 export async function signOut() { await request('/auth/logout', { method: 'POST' }); clearAuthSession(); }
-export function fetchDocuments(chatId = null) { return request(`/documents${chatId ? `?chat_id=${encodeURIComponent(chatId)}` : ''}`); }
+export function fetchDocuments(chatId = null, signal) { return request(`/documents${chatId ? `?chat_id=${encodeURIComponent(chatId)}` : ''}`, { signal }); }
 export function uploadDocument(file, chatId = null) {
   const body = new FormData(); body.append('file', file);
   if (chatId) body.append('chat_id', chatId);
@@ -69,7 +69,9 @@ export function uploadDocument(file, chatId = null) {
 export function deleteDocument(id) { return request(`/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
 export function retryDocument(id) { return request(`/documents/${encodeURIComponent(id)}/retry`, { method: 'POST' }); }
 export function reindexDocument(id) { return request(`/documents/${encodeURIComponent(id)}/reindex`, { method: 'POST' }); }
-export function fetchDocument(id, signal) { return request(`/documents/${encodeURIComponent(id)}`, { signal }); }
+export function fetchDocument(id, signal, preview = false) {
+  return request(`/documents/${encodeURIComponent(id)}${preview ? '?preview=true' : ''}`, { signal });
+}
 export function fetchPdfPage(id, page, signal) {
   return request(`/documents/${encodeURIComponent(id)}/pages/${encodeURIComponent(page)}`, { signal, image: true });
 }
@@ -93,11 +95,11 @@ export function createConversation(title = null, workspaceId = null) {
     ...(title === null ? {} : { title }), ...(workspaceId ? { workspace_id: workspaceId } : {}),
   } });
 }
-export function listConversations(cursor = null, limit = 25, workspaceId = null) {
+export function listConversations(cursor = null, limit = 25, workspaceId = null, signal) {
   const query = new URLSearchParams({ limit: String(limit) });
   if (cursor) query.set('cursor', cursor);
   if (workspaceId) query.set('workspace_id', workspaceId);
-  return request(`/conversations?${query}`);
+  return request(`/conversations?${query}`, { signal });
 }
 export function fetchConversation(id) {
   return request(`/conversations/${encodeURIComponent(id)}`);
@@ -132,7 +134,7 @@ export const saveWorkspaceNote = (id, note, noteId) => request(
   { method: noteId ? 'PATCH' : 'POST', body: note },
 );
 export const deleteWorkspaceNote = (id, noteId) => request(`${workspacePath(id)}/notes/${encodeURIComponent(noteId)}`, { method: 'DELETE' });
-export const downloadWorkspaceReport = (id, report, format) => request(
+export const downloadWorkspaceReport = (id, report, format, signal) => request(
   `${workspacePath(id)}/reports/${encodeURIComponent(report)}?format=${encodeURIComponent(format)}`,
-  { download: true },
+  { download: true, signal },
 );
