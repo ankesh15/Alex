@@ -2,6 +2,7 @@ import math
 import os
 import re
 from statistics import median
+from threading import Lock
 from typing import Any
 
 import docx
@@ -12,6 +13,13 @@ from docx.text.paragraph import Paragraph
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 SETEXT = re.compile(r"^\s{0,3}(=+|-{2,})\s*$")
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+
+# PyMuPDF calls must not overlap within a process.
+_pdf_lock = Lock()
+
+
+class PdfPreviewBusy(Exception):
+    pass
 
 
 def text_blocks(text: str) -> list[dict]:
@@ -123,7 +131,7 @@ class DocumentProcessor:
 
     @staticmethod
     def _extract_pdf(file_path: str) -> list[dict]:
-        with pymupdf.open(file_path) as document:
+        with _pdf_lock, pymupdf.open(file_path) as document:
             outline: dict[int, list[tuple[int, str]]] = {}
             for level, title, page_number in document.get_toc():
                 title = title.replace("\x00", "").strip()[:1024]
@@ -145,6 +153,23 @@ class DocumentProcessor:
             if pages:
                 pages[0]["metadata"] = metadata
             return pages
+
+    @staticmethod
+    def render_pdf_page(file_path, page_number: int) -> bytes:
+        if not _pdf_lock.acquire(blocking=False):
+            raise PdfPreviewBusy
+        try:
+            with pymupdf.open(file_path) as pdf:
+                if not 1 <= page_number <= len(pdf):
+                    raise IndexError("PDF page not found.")
+                page = pdf[page_number - 1]
+                largest = max(page.rect.width, page.rect.height)
+                if largest <= 0 or not math.isfinite(largest):
+                    raise ValueError("Invalid page dimensions.")
+                scale = min(2.0, 1600 / largest)
+                return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False, annots=False).tobytes("png")
+        finally:
+            _pdf_lock.release()
 
     @staticmethod
     def _extract_docx(file_path: str) -> list[dict]:

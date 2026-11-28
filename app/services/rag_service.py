@@ -59,7 +59,7 @@ class RAGService:
             candidates = [hit for hit in candidates if hit["distance"] <= threshold]
         identifiers = {match.group().casefold() for match in IDENTIFIER.finditer(original)}
         matching = [hit for hit in candidates if matches_identifiers(hit, identifiers)]
-        return select_context(original, matching, limit, render_source)
+        return select_context(question, matching, limit, render_source)
 
     @staticmethod
     def build_context(chunks: List[Dict[str, Any]]) -> str:

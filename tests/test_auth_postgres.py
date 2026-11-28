@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import pytest
 from fastapi import HTTPException, Request
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
@@ -16,8 +16,28 @@ from app.models.user import User, AuthRateLimit
 from app.models.conversation import Conversation, ConversationTurn
 from app.models.document import Document
 from app.services.authorization import owned_conversation, owned_document
+from tests.test_memory_postgres import pg_engine  # noqa: F401
 
 pytestmark = pytest.mark.real_auth
+
+
+def test_research_migration_does_not_alter_tables_in_fallback_schema(pg_engine):
+    target, fallback = (f"research_test_{uuid.uuid4().hex}" for _ in range(2))
+    with pg_engine.begin() as connection:
+        connection.exec_driver_sql(f'CREATE SCHEMA "{target}"')
+        connection.exec_driver_sql(f'CREATE SCHEMA "{fallback}"')
+        connection.exec_driver_sql(f'CREATE TABLE "{fallback}".documents (id TEXT)')
+    isolated = create_engine(pg_engine.url, connect_args={"options": f"-csearch_path={target},{fallback},public"})
+    try:
+        migrate_auth(isolated)
+        inspector = inspect(isolated)
+        assert {c["name"] for c in inspector.get_columns("documents", schema=fallback)} == {"id"}
+        assert "retrieval_filters" in {c["name"] for c in inspector.get_columns("conversation_turns", schema=target)}
+    finally:
+        isolated.dispose()
+        with pg_engine.begin() as connection:
+            connection.exec_driver_sql(f'DROP SCHEMA "{target}" CASCADE')
+            connection.exec_driver_sql(f'DROP SCHEMA "{fallback}" CASCADE')
 
 
 @pytest.fixture

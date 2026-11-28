@@ -19,6 +19,7 @@ from app.models.user import User
 from app.services.chunking_service import ChunkingService
 from app.services.context_selection import estimate_tokens, select_context
 from app.services.document_ingestion import process_next
+from app.services import document_processor
 from app.services.document_processor import DocumentProcessor
 from app.services.grounding import CitationStream, INSUFFICIENT_CONTEXT_MESSAGE, render_source, validate_answer
 from app.services.hybrid_retrieval import reciprocal_rank_fusion
@@ -116,10 +117,15 @@ def test_pdf_locations_and_authenticated_viewer(env):
     assert image.headers["content-type"] == "image/png" and image.content.startswith(b"\x89PNG")
     assert "no-store" in image.headers["cache-control"]
     assert alice.get(f"/api/v1/documents/{identifier}/pages/3").status_code == 404
+    with document_processor._pdf_lock:
+        busy = alice.get(page)
+        assert busy.status_code == 503 and busy.headers["retry-after"] == "1"
+    assert alice.get(page).status_code == 200
 
 
 def test_reindex_keeps_old_chunks_visible_on_failure_and_reuses_ids(env):
     client, _ = signup()
+    other, _ = signup("reindex-other@example.test")
     blob = ("notes.txt", b"# Field manual\n\nPreserve temperature readings for 36 hours.", "text/plain")
     identifier = client.post("/api/v1/documents/upload", files={"file": blob}).json()["id"]
     assert process_next(env[0])
@@ -128,6 +134,7 @@ def test_reindex_keeps_old_chunks_visible_on_failure_and_reuses_ids(env):
         chunks_before = [row.id for row in db.query(DocumentChunk).filter_by(document_id=identifier)]
         fingerprint = db.get(Document, identifier).index_fingerprint
 
+    assert other.post(route + "/reindex").status_code == 404
     assert client.post(route + "/reindex", headers={"X-CSRF-Token": "wrong"}).status_code == 403
     assert client.post(route + "/reindex").json()["reindex_status"] == "PENDING"
     assert client.get(route).json()["status"] == "READY"
@@ -175,6 +182,25 @@ def test_context_budget_rank_and_fallback(monkeypatch):
     assert [h["chunk_id"] for h in select_context("pressure", passages, 4, render_source)] == ["a", "b"]
 
 
+def test_research_reranker_receives_resolved_follow_up(env, monkeypatch):
+    from app.services.vector_store import VectorStoreService
+
+    monkeypatch.setattr(VectorStoreService, "search", lambda *args, **kwargs: [])
+    with env[0]() as db, patch("app.services.rag_service.select_context", return_value=[]) as choose:
+        RAGService.retrieve_context(db, "How does the recorder reset?", original_question="How does it reset?",
+                                    user_id="fixture")
+    assert choose.call_args.args[0] == "How does the recorder reset?"
+
+
+def test_deduplication_keeps_passages_that_disagree(monkeypatch):
+    monkeypatch.setattr(settings, "RAG_RERANK_MODEL", "")
+    shared = ("Record the temperature on the field sheet. Include equipment ID and calibration details. "
+              "Check the gauge after setup and use the current procedure to confirm its reading. ")
+    first = {"document_id": "old", "content": shared + "The maximum temperature is 40 degrees."}
+    second = {"document_id": "new", "content": shared + "The maximum temperature is 60 degrees."}
+    assert select_context("maximum temperature", [first, second], 2, render_source) == [first, second]
+
+
 def test_rewrite_preserves_identifiers_and_marks_ambiguity():
     original = 'How does it reset QZ-42 using "manual mode"?'
     assert parse_rewrite(original, '{"status":"rewritten","query":"How do we reset another controller?"}').text == original
@@ -195,6 +221,13 @@ def test_invented_or_unfinished_citations_are_never_returned_as_evidence():
     assert "[S9]" not in answer and "[S2]" not in answer and "[S1]" in answer
     assert citations == [source] and status == "SUCCESS"
     assert validate_answer("Invented answer [S77].", [source]) == (INSUFFICIENT_CONTEXT_MESSAGE, [], "NO_CONTEXT")
+
+
+@pytest.mark.parametrize("reference", ["`[S1]`", "```\n[S1]\n```", "[S1](https://example.test)"])
+def test_literal_or_linked_markers_do_not_ground_a_research_answer(reference):
+    source = {"label": "S1", "chunk_id": "real"}
+    result = validate_answer(f"An unsupported answer.\n\n{reference}", [source])
+    assert result == (INSUFFICIENT_CONTEXT_MESSAGE, [], "NO_CONTEXT")
 
 
 def test_evaluator_scores_retrieved_evidence_citations_and_token_usage():

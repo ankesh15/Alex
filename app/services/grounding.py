@@ -1,6 +1,8 @@
 import json
 import re
 
+from markdown_it import MarkdownIt
+
 INSUFFICIENT_CONTEXT_MESSAGE = (
     "I couldn't find enough relevant information in the uploaded documents to answer this question."
 )
@@ -9,6 +11,19 @@ CLARIFICATION_MESSAGE = (
 )
 CITATIONS = re.compile(r"\[(S\d+(?:\s*,\s*S\d+)*)\]", re.IGNORECASE)
 CITATION_PREFIX = re.compile(r"\[(?:S\d*(?:\s*,\s*(?:S\d*)?)*)?", re.IGNORECASE)
+_MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+
+
+def _visible_labels(answer):
+    for block in _MARKDOWN.parse(answer):
+        in_link = False
+        for token in block.children or ():
+            if token.type == "link_open":
+                in_link = True
+            elif token.type == "link_close":
+                in_link = False
+            elif token.type == "text" and not in_link:
+                yield from (match[1] for match in CITATIONS.finditer(token.content))
 
 
 def render_source(chunk, number):
@@ -30,7 +45,8 @@ def citations_for(chunks):
             "file_type": chunk.get("file_type"), "page_number": chunk.get("page_number"),
             "chunk_id": chunk["chunk_id"],
             "section": chunk.get("section"), "index_version": chunk.get("index_version", 0),
-            "location": chunk.get("location"), "quote": chunk.get("content", "")[:1200], "relevance_score": float(score),
+            "location": chunk.get("location"), "quote": chunk.get("content", "")[:1200],
+            "relevance_score": float(score),
         })
     return citations
 
@@ -60,9 +76,11 @@ class CitationStream:
         return CITATIONS.sub(replace, text)
 
     def finalize(self, answer):
-        if not self.used or not answer.strip() or INSUFFICIENT_CONTEXT_MESSAGE in answer:
+        visible = dict.fromkeys(_visible_labels(answer)) if self.used else {}
+        citations = [self.used[label] for label in visible if label in self.used]
+        if not citations or not answer.strip() or INSUFFICIENT_CONTEXT_MESSAGE in answer:
             return INSUFFICIENT_CONTEXT_MESSAGE, [], "NO_CONTEXT"
-        return answer.strip(), list(self.used.values()), "SUCCESS"
+        return answer.strip(), citations, "SUCCESS"
 
 
 def validate_answer(answer, citations):

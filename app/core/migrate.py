@@ -13,6 +13,8 @@ def _migration_connection(db_engine: Engine):
         if connection.dialect.name == "postgresql":
             # Serialize check-and-create DDL when two releases run migrations together.
             connection.exec_driver_sql("SELECT pg_advisory_xact_lock(294331990)")
+            # Restrict unqualified DDL and optional-table checks to the active schema.
+            connection.exec_driver_sql("SELECT set_config('search_path', quote_ident(current_schema()), true)")
         yield connection
 
 

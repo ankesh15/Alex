@@ -167,11 +167,15 @@ async def _generate(bind, generation: Generation):
         yield _event("delta", {"text": answer})
     else:
         tokens = []
+        received_text = False
         sanitizer = CitationStream(citations) if snapshot.scope != "general" else None
         async with aclosing(llm.get_llm(temperature=0.0).astream(prompt)) as stream:
             async for chunk in stream:
                 value = chunk.text
                 delta = value if isinstance(value, str) else value()
+                if "\x00" in delta:
+                    raise ValueError("Model returned no usable answer.")
+                received_text = received_text or bool(delta.strip())
                 if sanitizer:
                     delta = sanitizer.push(delta)
                 if delta:
@@ -180,6 +184,8 @@ async def _generate(bind, generation: Generation):
                 _, counts = llm.parse_llm_response(chunk)
                 for key in usage:
                     usage[key] += counts[key]
+        if not received_text:
+            raise ValueError("Model returned no usable answer.")
         if sanitizer:
             tail = sanitizer.push("", final=True)
             if tail:
@@ -188,8 +194,6 @@ async def _generate(bind, generation: Generation):
         answer = "".join(tokens).strip()
         if sanitizer:
             answer, citations, status = sanitizer.finalize(answer)
-        if not answer or "\x00" in answer:
-            raise ValueError("Model returned no usable answer.")
 
     result = await asyncio.to_thread(_save, bind, generation, answer, citations, usage, status)
     yield _event("done", result)

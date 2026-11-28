@@ -1,7 +1,7 @@
 """IDs identify records; only a server-authenticated owner grants access."""
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from sqlalchemy import or_, select
 from app.models.conversation import Conversation
 from app.models.document import Document
@@ -42,7 +42,8 @@ def owned_conversation(db: Session, chat_id: str, user_id: str, *, create: bool 
 
 def owned_document(db: Session, document_id: str, user_id: str, chat_id: str | None = None, *,
                    include_deleting: bool = False, lock: bool = False) -> Document:
-    query = db.query(Document).filter(Document.id == document_id, Document.user_id == user_id)
+    query = (db.query(Document).options(defer(Document.extracted_text))
+             .filter(Document.id == document_id, Document.user_id == user_id))
     if not include_deleting:
         query = query.filter(Document.status != "DELETING")
     if chat_id:

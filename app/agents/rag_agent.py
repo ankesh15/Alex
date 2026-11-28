@@ -81,7 +81,7 @@ def create_rag_graph(db: Session, llm=None, *, user_id: str, prepare_only: bool 
     def prepare_answer_node(state: RAGState) -> Dict[str, Any]:
         chunks = state["chunks"]
         context_str = RAGService.build_context(chunks)
-        prompt = [SystemMessage(content=HISTORY_RULES), *state.get("history", []),
+        prompt = [SystemMessage(content=HISTORY_RULES),
                   HumanMessage(content=RAGService.build_prompt(state["question"], context_str,
                                                                state.get("retrieval_question")))]
         return {"context_str": context_str, "prompt": prompt, "citations": RAGService.build_citations(chunks)}

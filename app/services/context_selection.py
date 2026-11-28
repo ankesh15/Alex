@@ -45,23 +45,21 @@ def _rank(query, chunks):
         return chunks
 
 
-def _signature(text):
-    words = re.findall(r"\w+", text.casefold())
-    return set(zip(words, words[1:], words[2:])) if len(words) >= 3 else {tuple(words)}
-
-
 def select_context(query, candidates, limit, render):
-    selected, signatures = [], []
+    selected, passages = [], []
     remaining = settings.RAG_CONTEXT_TOKENS
     for hit in _rank(query, candidates):
-        signature = _signature(hit["content"])
-        if any(len(signature & prior) / len(signature | prior) >= 0.85 for prior in signatures):
+        text = " ".join(hit["content"].split())
+        location = (hit.get("document_id"), hit.get("page_number"), hit.get("section"))
+        # Similar passages can disagree on a crucial word or number. Keep any new evidence.
+        if any(text == prior or (location == source and f" {text} " in f" {prior} ")
+               for prior, source in passages):
             continue
         cost = estimate_tokens(render(hit, len(selected) + 1)) + 4
         if cost > remaining:
             continue
         selected.append(hit)
-        signatures.append(signature)
+        passages.append((text, location))
         remaining -= cost
         if len(selected) == limit:
             break

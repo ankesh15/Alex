@@ -164,6 +164,20 @@ def test_document_stream_reuses_rag_retrieval_and_returns_citations(env, monkeyp
     assert len(model.rewrites) == 1
 
 
+def test_empty_research_stream_is_retryable_and_does_not_commit(env, monkeypatch):
+    client, _ = signup()
+    chat_id = conversation(client)
+    document_id = upload(client, chat_id)
+    body = payload(chat_id, question="What does the private document say?", scope="document", document_id=document_id)
+    model = Model(parts=(" ",))
+    monkeypatch.setattr("app.core.llm.get_llm", lambda **_: model)
+    result = events(client.post(PATH, json=body).text)
+    assert result[-1][0] == "error" and result[-1][1]["retryable"]
+    assert client.get(f"/api/v1/conversations/{chat_id}/messages").json()["messages"] == []
+    model.parts = ("Grounded answer [S1].",)
+    assert events(client.post(PATH, json=body).text)[-1][0] == "done"
+
+
 def test_ambiguous_research_preserves_the_question_for_clarification(env, monkeypatch):
     client, _ = signup()
     chat_id = conversation(client)

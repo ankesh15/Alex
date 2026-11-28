@@ -2,9 +2,7 @@ import uuid
 import json
 import logging
 import shutil
-import math
 from pathlib import Path
-import pymupdf
 from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Form, Query, HTTPException, status, Depends, Response
 from sqlalchemy.exc import IntegrityError
@@ -13,6 +11,7 @@ from app.config import settings
 from app.api.dependencies import get_db
 from app.core.auth import AuthContext, get_current_user
 from app.services.authorization import owned_conversation, owned_document, documents_in_active_conversations
+from app.services.document_processor import DocumentProcessor, PdfPreviewBusy
 from app.services.document_storage import (
     cleanup_document_files, inspect_upload, safe_file_path, stage_document_deletion,
 )
@@ -145,15 +144,11 @@ def pdf_page(document_id: str, page_number: int, db: Session = Depends(get_db),
         raise HTTPException(404, "PDF page not found.")
     db.commit()
     try:
-        with pymupdf.open(path) as pdf:
-            if page_number > len(pdf):
-                raise HTTPException(404, "PDF page not found.")
-            page = pdf[page_number - 1]
-            largest = max(page.rect.width, page.rect.height)
-            if largest <= 0 or not math.isfinite(largest):
-                raise ValueError("Invalid page dimensions")
-            scale = min(2.0, 1600 / largest)
-            image = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False, annots=False).tobytes("png")
+        image = DocumentProcessor.render_pdf_page(path, page_number)
+    except PdfPreviewBusy as exc:
+        raise HTTPException(503, "PDF processing is busy. Please retry.", headers={"Retry-After": "1"}) from exc
+    except (IndexError, FileNotFoundError) as exc:
+        raise HTTPException(404, "PDF page not found.") from exc
     except (ValueError, RuntimeError, OSError) as exc:
         raise HTTPException(422, "The PDF page could not be displayed.") from exc
     return Response(image, media_type="image/png", headers={"Cache-Control": "private, no-store"})

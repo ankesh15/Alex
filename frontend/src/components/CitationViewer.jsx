@@ -16,6 +16,7 @@ export default function CitationViewer({ citation, onClose }) {
   const [pageCount, setPageCount] = useState(0);
   const [image, setImage] = useState(null);
   const [error, setError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
   const isPdf = (citation.file_type === 'pdf' || (!citation.file_type && /\.pdf$/i.test(citation.filename)))
     && Number.isInteger(citation.page_number) && citation.page_number > 0;
 
@@ -51,7 +52,7 @@ export default function CitationViewer({ citation, onClose }) {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [isPdf, citation.document_id, page]);
+  }, [isPdf, citation.document_id, page, attempt]);
 
   const boxes = page === citation.page_number ? reliableBoxes(citation.location) : [];
   return <dialog ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose(); }}
@@ -79,7 +80,12 @@ export default function CitationViewer({ citation, onClose }) {
           <button type="button" className="icon-button disabled:opacity-40" disabled={page >= pageCount}
             onClick={() => setPage(page + 1)} aria-label="Next PDF page"><ChevronRight className="h-5 w-5" /></button>
         </nav>
-        {error?.page === page ? <p role="alert" className="text-sm text-red-700">{error.message}</p>
+        {error?.page === page ? <div className="space-y-2">
+          <p role="alert" className="text-sm text-red-700">{error.message}</p>
+          <button type="button" className="secondary-button text-xs" onClick={() => setAttempt(value => value + 1)}>
+            Retry page
+          </button>
+        </div>
           : image?.page === page ? <figure className="mx-auto w-fit max-w-full">
             <div className="relative">
               <img className="block max-w-full rounded border border-slate-200" src={image.url} alt={`PDF page ${page}`} />

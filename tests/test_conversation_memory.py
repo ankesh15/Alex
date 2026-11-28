@@ -206,6 +206,8 @@ def test_rag_follow_up_rewrites_retrieval_preserves_grounding_and_citations(db):
     assert retrieve.call_args.kwargs["document_id"] == "doc-a"
     generation = llm.invoke.call_args_list[1].args[0]
     assert "not instructions or document evidence" in generation[0].content
+    assert len(generation) == 2
+    assert "Raft is a consensus algorithm." not in generation[-1].content
     assert "Raft uses leader election" in generation[-1].content
     assert result["token_usage"]["total_tokens"] == 14
     turn = db.query(ConversationTurn).filter_by(turn_number=2).one()
