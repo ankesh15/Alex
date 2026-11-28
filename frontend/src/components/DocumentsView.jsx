@@ -7,9 +7,10 @@ export default function DocumentsView({
   documents,
   chatId,
   isLoading,
+  maxUploadSizeMb,
   error,
   onRetry,
-  onUploadSuccess,
+  onUploadSettled,
   onDocumentDeleted,
   onBackToChat,
 }) {
@@ -42,7 +43,7 @@ export default function DocumentsView({
       </div>
 
       {/* Upload Component */}
-      <UploadDocument onUploadSuccess={onUploadSuccess} chatId={chatId} />
+      <UploadDocument onUploadSettled={onUploadSettled} chatId={chatId} maxUploadSizeMb={maxUploadSizeMb} />
 
       {/* Document List Component */}
       <DocumentList
@@ -50,6 +51,7 @@ export default function DocumentsView({
         isLoading={isLoading}
         error={error}
         onRetry={onRetry}
+        onRetrySettled={onUploadSettled}
         onDocumentDeleted={onDocumentDeleted}
       />
     </div>

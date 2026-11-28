@@ -1,9 +1,13 @@
 import React, { useState, useRef, useEffect, useId } from 'react';
-import { ArrowUp, Loader2, Globe, Library, FileText, ChevronDown, Plus, X } from 'lucide-react';
+import { ArrowUp, Loader2, Globe, Library, FileText, ChevronDown, Plus, Square, X } from 'lucide-react';
 
 export default function ChatInput({
   onSendMessage,
+  text = '',
+  onTextChange,
+  sendDisabled = false,
   isLoading,
+  onStopGeneration,
   documents = [],
   selectedScope,
   onScopeChange,
@@ -12,7 +16,6 @@ export default function ChatInput({
   onRemoveAttachment,
   isUploadingAttachment = false,
 }) {
-  const [text, setText] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const textareaRef = useRef(null);
   const dropdownRef = useRef(null);
@@ -57,12 +60,8 @@ export default function ChatInput({
 
   const handleSubmit = (e) => {
     if (e) e.preventDefault();
-    if (!text.trim() || isLoading || isUploadingAttachment) return;
+    if (!text.trim() || isLoading || isUploadingAttachment || sendDisabled) return;
     onSendMessage(text.trim());
-    setText('');
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
   };
 
   const handleKeyDown = (e) => {
@@ -97,7 +96,7 @@ export default function ChatInput({
     if (selectedScope === 'all') return { icon: Library, label: 'All Documents' };
     const doc = readyDocs.find((d) => d.id === selectedScope);
     if (doc) return { icon: FileText, label: doc.filename };
-    return { icon: Globe, label: 'General' };
+    return { icon: FileText, label: 'Selected document' };
   };
 
   const activeScopeInfo = getActiveScopeLabel();
@@ -144,7 +143,8 @@ export default function ChatInput({
                   {file.filename}
                 </div>
                 <div className="text-xs text-slate-500">
-                  {file.file_type?.toUpperCase() || 'FILE'} • {formatFileSize(file.file_size)}
+                  {file.status === 'PENDING' ? 'Queued' : file.status === 'PROCESSING' ? `Indexing ${file.processing_progress ?? 0}%`
+                    : file.status === 'FAILED' ? 'Indexing failed' : `${file.file_type?.toUpperCase() || 'FILE'} • ${formatFileSize(file.file_size)}`}
                 </div>
               </div>
               <button
@@ -187,10 +187,11 @@ export default function ChatInput({
           <textarea
             ref={textareaRef}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => onTextChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={getPlaceholder()}
             aria-label="Message Alex"
+            maxLength={12000}
             rows={1}
             disabled={isLoading}
             className="w-full text-sm text-slate-900 placeholder:text-slate-500 bg-transparent resize-none focus:outline-none max-h-44 leading-relaxed pr-2 pl-1 py-2"
@@ -297,23 +298,18 @@ export default function ChatInput({
 
           {/* Right Action: Loading or Send Button */}
           <div className="flex items-center space-x-2">
-            {isLoading && (
-              <div className="flex items-center space-x-1.5 text-xs text-slate-500 pr-1">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-600" />
-                <span className="hidden sm:inline">Alex is thinking...</span>
-              </div>
-            )}
-
-            <button
+            {onStopGeneration ? <button type="button" onClick={onStopGeneration} className="secondary-button gap-2">
+              <Square className="w-3.5 h-3.5" aria-hidden="true" />Stop generation
+            </button> : <button
               type="button"
               onClick={handleSubmit}
-              disabled={isLoading || !text.trim() || isUploadingAttachment}
+              disabled={isLoading || !text.trim() || isUploadingAttachment || sendDisabled}
               className="w-10 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 text-white disabled:text-slate-500 flex items-center justify-center transition-colors shadow-sm disabled:cursor-not-allowed"
               title="Send message (Enter)"
               aria-label="Send message"
             >
               <ArrowUp className="w-4 h-4" />
-            </button>
+            </button>}
           </div>
         </div>
       </div>

@@ -16,8 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy Project Files
-COPY . .
+COPY app/ ./app/
+COPY migrations/ ./migrations/
 
 # Create storage directory for Railway persistent volume mount
 RUN mkdir -p /app/storage/documents

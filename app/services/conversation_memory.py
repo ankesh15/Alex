@@ -25,7 +25,8 @@ class MemorySnapshot:
 
 class ConversationMemory:
     @staticmethod
-    def load(db: Session, chat_id: str, scope: str, *, user_id: str) -> MemorySnapshot:
+    def load(db: Session, chat_id: str, scope: str, *, user_id: str,
+             before_turn: int | None = None) -> MemorySnapshot:
         conversation = owned_conversation(db, chat_id, user_id, create=True)
         revision = conversation.revision
         turns = (
@@ -34,7 +35,7 @@ class ConversationMemory:
                     ConversationTurn.user_id == user_id,
                     ConversationTurn.scope == scope,
                     ConversationTurn.status == "SUCCESS",
-                    ConversationTurn.turn_number <= revision)
+                    ConversationTurn.turn_number <= (revision if before_turn is None else before_turn - 1))
             .order_by(ConversationTurn.turn_number.desc())
             .limit(settings.MEMORY_MAX_TURNS).all()
         )
@@ -61,7 +62,9 @@ class ConversationMemory:
 
     @staticmethod
     def save(db: Session, snapshot: MemorySnapshot, question: str, answer: str,
-             citations: list[dict[str, Any]], token_usage: dict[str, int], status: str) -> None:
+             citations: list[dict[str, Any]], token_usage: dict[str, int], status: str, *,
+             request_id: str | None = None, request_hash: str | None = None,
+             replacement_id: str | None = None) -> ConversationTurn | None:
         if status not in {"SUCCESS", "NO_CONTEXT"} or not answer.strip():
             return
         try:
@@ -77,13 +80,21 @@ class ConversationMemory:
             )
             if result.rowcount != 1:
                 raise ConversationConflict("Conversation changed while generating. Please retry your question.")
-            db.add(ConversationTurn(
-                conversation_id=snapshot.chat_id, turn_number=snapshot.revision + 1,
-                user_id=snapshot.user_id,
-                scope=snapshot.scope, question=question, answer=answer,
-                citations=citations, token_usage=token_usage, status=status,
-            ))
+            if replacement_id is None:
+                turn = ConversationTurn(conversation_id=snapshot.chat_id, user_id=snapshot.user_id,
+                                        turn_number=snapshot.revision + 1, scope=snapshot.scope, question=question)
+                db.add(turn)
+            else:
+                turn = db.query(ConversationTurn).filter_by(id=replacement_id, conversation_id=snapshot.chat_id,
+                                                            user_id=snapshot.user_id).one()
+            turn.answer = answer
+            turn.citations = citations
+            turn.token_usage = token_usage
+            turn.status = status
+            turn.stream_request_id = request_id
+            turn.stream_request_hash = request_hash
             db.commit()
+            return turn
         except Exception:
             db.rollback()
             raise

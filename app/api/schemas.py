@@ -1,6 +1,7 @@
 from datetime import datetime
-from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from typing import List, Literal, Optional
+from uuid import UUID
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
 class LoginRequest(BaseModel):
@@ -45,19 +46,6 @@ class TokenUsageSchema(BaseModel):
     total_tokens: int = 0
 
 
-class AsyncJobResponse(BaseModel):
-    message: str
-    task_id: str
-    status: str = "queued"
-
-
-class TaskStatusResponse(BaseModel):
-    task_id: str
-    status: str
-    result: dict | None = None
-    token_usage: TokenUsageSchema | None = None
-
-
 # Document Management Schemas
 class DocumentResponse(BaseModel):
     id: str
@@ -66,16 +54,25 @@ class DocumentResponse(BaseModel):
     file_type: str
     file_size: int
     status: str
+    processing_progress: int = 0
+    duplicate: bool = False
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 
+    @model_validator(mode="after")
+    def completed_progress(self):
+        if self.status == "READY":
+            self.processing_progress = 100
+        return self
+
 
 class DocumentListResponse(BaseModel):
     documents: List[DocumentResponse]
     total: int
+    max_upload_size_mb: int
 
 
 class DocumentDetailResponse(DocumentResponse):
@@ -115,6 +112,30 @@ class GeneralChatRequest(BaseModel):
 class GeneralChatResponse(BaseModel):
     answer: str
     token_usage: Optional[TokenUsageSchema] = None
+
+
+class ChatStreamRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chat_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    request_id: UUID
+    expected_revision: int = Field(ge=0, le=2147483646)
+    question: str | None = Field(default=None, max_length=12000)
+    scope: Literal["general", "all", "document"] | None = None
+    document_id: str | None = Field(default=None, min_length=1, max_length=36)
+    regenerate_turn_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_operation(self):
+        if self.regenerate_turn_id is not None:
+            if any(value is not None for value in (self.question, self.scope, self.document_id)):
+                raise ValueError("Regeneration uses the stored question and scope.")
+        else:
+            if not self.question or not self.question.strip() or "\x00" in self.question or self.scope is None:
+                raise ValueError("A nonempty question and scope are required.")
+            if (self.scope == "document") != (self.document_id is not None):
+                raise ValueError("Select a document only for document scope.")
+            self.question = self.question.strip()
+        return self
 
 
 class ConversationCreate(BaseModel):

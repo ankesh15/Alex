@@ -20,23 +20,22 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: str = Field(default="http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173")
     FRONTEND_URL: Optional[str] = Field(default=None)
 
-    # Redis & Celery Config
-    REDIS_URL: str = Field(default="redis://redis:6379/0")
-    CELERY_BROKER_URL: str = Field(default="redis://redis:6379/0")
-    CELERY_RESULT_BACKEND: str = Field(default="redis://redis:6379/1")
-
     # Document Upload & Storage Config
     STORAGE_DIR: str = Field(default="storage/documents")
-    MAX_UPLOAD_SIZE_MB: int = Field(default=20)
+    MAX_UPLOAD_SIZE_MB: int = Field(default=20, ge=1, le=100)
+    DOCUMENT_WORKER_ENABLED: bool = True
+    DOCUMENT_LEASE_SECONDS: int = Field(default=900, ge=60, le=7200)
+    DOCUMENT_MAX_TEXT_CHARS: int = Field(default=4000000, ge=1000, le=20000000)
+    CHAT_STREAM_TIMEOUT_SECONDS: int = Field(default=180, ge=15, le=900)
 
     # RAG Vector & Embedding Config
     EMBEDDING_MODEL: str = Field(default="BAAI/bge-small-en-v1.5")
-    EMBEDDING_DIMENSION: int = Field(default=384)
-    CHUNK_SIZE: int = Field(default=1000)
-    CHUNK_OVERLAP: int = Field(default=150)
-    RAG_TOP_K: int = Field(default=5)
+    EMBEDDING_DIMENSION: int = Field(default=384, ge=1, le=16000)
+    CHUNK_SIZE: int = Field(default=1000, ge=1, le=100000)
+    CHUNK_OVERLAP: int = Field(default=150, ge=0)
+    RAG_TOP_K: int = Field(default=5, ge=1, le=100)
     # Cosine distance threshold (0.0 is identical; <= threshold is considered relevant)
-    RAG_SIMILARITY_THRESHOLD: float = Field(default=0.48)
+    RAG_SIMILARITY_THRESHOLD: float = Field(default=0.48, ge=0, le=2)
 
     # Bounds apply to model context; full exchanges remain in PostgreSQL.
     MEMORY_MAX_TURNS: int = Field(default=8, ge=1, le=100)
@@ -52,6 +51,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_auth_security(self):
+        if self.CHUNK_OVERLAP >= self.CHUNK_SIZE:
+            raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
         if "*" in self.cors_origins:
             raise ValueError("Cookie authentication requires explicit CORS origins, not a wildcard.")
         if (self.APP_ENV == "production" or self.SESSION_COOKIE_SAMESITE == "none") and not self.SESSION_COOKIE_SECURE:

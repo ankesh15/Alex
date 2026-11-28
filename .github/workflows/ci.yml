@@ -9,11 +9,9 @@ on:
 env:
   POSTGRES_USER: postgres
   POSTGRES_PASSWORD: postgrespassword
-  POSTGRES_DB: agentic_db_test
-  DATABASE_URL: postgresql+psycopg2://postgres:postgrespassword@localhost:5432/agentic_db_test
-  REDIS_URL: redis://localhost:6379/0
-  CELERY_BROKER_URL: redis://localhost:6379/0
-  CELERY_RESULT_BACKEND: redis://localhost:6379/1
+  POSTGRES_DB: alex_memory_test_ci
+  DATABASE_URL: postgresql+psycopg2://postgres:postgrespassword@localhost:5432/alex_memory_test_ci
+  MEMORY_TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgrespassword@localhost:5432/alex_memory_test_ci
 
 jobs:
   lint-and-test:
@@ -22,7 +20,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16-alpine
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_DB: ${{ env.POSTGRES_DB }}
           POSTGRES_USER: ${{ env.POSTGRES_USER }}
@@ -31,16 +29,6 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -68,10 +56,7 @@ jobs:
           POSTGRES_PASSWORD=${{ env.POSTGRES_PASSWORD }}
           POSTGRES_DB=${{ env.POSTGRES_DB }}
           DATABASE_URL=${{ env.DATABASE_URL }}
-          REDIS_URL=${{ env.REDIS_URL }}
-          CELERY_BROKER_URL=${{ env.CELERY_BROKER_URL }}
-          CELERY_RESULT_BACKEND=${{ env.CELERY_RESULT_BACKEND }}
-          GOOGLE_API_KEY=${{ secrets.GOOGLE_API_KEY || 'test_dummy_key' }}
+          GOOGLE_API_KEY=test_dummy_key
           EOF
 
       - name: Lint Code Quality with Flake8
@@ -101,10 +86,7 @@ jobs:
           POSTGRES_PASSWORD=${{ env.POSTGRES_PASSWORD }}
           POSTGRES_DB=${{ env.POSTGRES_DB }}
           DATABASE_URL=${{ env.DATABASE_URL }}
-          REDIS_URL=${{ env.REDIS_URL }}
-          CELERY_BROKER_URL=${{ env.CELERY_BROKER_URL }}
-          CELERY_RESULT_BACKEND=${{ env.CELERY_RESULT_BACKEND }}
-          GOOGLE_API_KEY=${{ secrets.GOOGLE_API_KEY || 'test_dummy_key' }}
+          GOOGLE_API_KEY=test_dummy_key
           EOF
 
       - name: Validate Docker Compose Configuration
@@ -114,3 +96,20 @@ jobs:
       - name: Build Docker Image
         run: |
           docker build -t enterprise-agentic-platform:${{ github.sha }} .
+
+  frontend:
+    name: Frontend Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

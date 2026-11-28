@@ -62,15 +62,20 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> AuthCon
     session, user = record
     if utc(session.expires_at) <= now or utc(session.last_seen_at) + timedelta(seconds=settings.SESSION_IDLE_SECONDS) <= now:
         raise HTTPException(status_code=401, detail="Session is invalid or expired.")
+    csrf = request.headers.get("x-csrf-token")
     if request.method not in SAFE_METHODS:
         validate_origin(request)
-        csrf = request.headers.get("x-csrf-token", "")
-        if not hmac.compare_digest(csrf.encode("utf-8"), session.csrf_token.encode("utf-8")):
+        if csrf is None:
             raise HTTPException(status_code=403, detail="CSRF validation failed. Refresh your session and try again.")
+    if csrf is not None and not hmac.compare_digest(csrf.encode("utf-8"), session.csrf_token.encode("utf-8")):
+        if request.method in SAFE_METHODS:
+            # A browser tab can still hold the previous token after another tab switches accounts.
+            raise HTTPException(status_code=401, detail="The browser session has changed. Please sign in again.")
+        raise HTTPException(status_code=403, detail="CSRF validation failed. Refresh your session and try again.")
     context = AuthContext(user.id, user.email, digest, session.csrf_token, utc(session.expires_at))
     result = db.execute(update(UserSession).where(
         UserSession.token_hash == digest, UserSession.revoked_at.is_(None)
-    ).values(last_seen_at=now))
+    ).values(last_seen_at=case((UserSession.last_seen_at < now, now), else_=UserSession.last_seen_at)))
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=401, detail="Session is invalid or expired.")

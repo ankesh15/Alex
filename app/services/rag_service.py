@@ -143,7 +143,12 @@ class RAGService:
     def contextualize_question(cls, question: str, history: List[BaseMessage], llm=None) -> Tuple[str, Dict[str, int]]:
         if not history:
             return question, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-        prompt = [
+        rewritten, usage = cls.generate_answer(cls.rewrite_prompt(question, history), llm=llm)
+        return cls.retrieval_question(question, rewritten), usage
+
+    @staticmethod
+    def rewrite_prompt(question: str, history: List[BaseMessage]) -> List[BaseMessage]:
+        return [
             SystemMessage(content=(
                 "Rewrite the latest question as a standalone document search question. "
                 "Resolve references using the dialogue. If it is already standalone, keep it unchanged. "
@@ -153,10 +158,12 @@ class RAGService:
             *history,
             HumanMessage(content=question),
         ]
-        rewritten, usage = cls.generate_answer(prompt, llm=llm)
+
+    @classmethod
+    def retrieval_question(cls, question: str, rewritten: str) -> str:
         if cls.is_generation_error(rewritten) or len(rewritten) > 2000:
-            return question, usage
-        return rewritten.strip(), usage
+            return question
+        return rewritten.strip()
 
     @classmethod
     def build_citations(cls, chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -195,7 +202,7 @@ class RAGService:
         Safely records query execution and token metrics to AgentAuditLog.
         """
         try:
-            keep_text = True
+            keep_text = False
             if chat_id:
                 from app.models.conversation import Conversation
                 keep_text = db.query(Conversation.id).filter(
@@ -217,9 +224,9 @@ class RAGService:
             )
             db.add(audit_record)
             db.commit()
-        except Exception as e:
+        except Exception as exc:
             db.rollback()
-            logger.warning(f"Failed to record AgentAuditLog for task {task_id}: {e}")
+            logger.warning("Failed to record AgentAuditLog for task %s (%s)", task_id, type(exc).__name__)
 
     @classmethod
     def run_rag(
@@ -243,9 +250,31 @@ class RAGService:
         snapshot = ConversationMemory.load(db, chat_id, scope, user_id=user_id) if chat_id else None
         rag_graph = create_rag_graph(db=db, llm=llm, user_id=user_id)
 
-        initial_state = {
+        history = snapshot.messages if snapshot else []
+        initial = cls.initial_state(question, document_id, chat_id, top_k, threshold, history)
+        final_state = rag_graph.invoke(initial)
+
+        if snapshot:
+            ConversationMemory.save(
+                db, snapshot, question, final_state["answer"], final_state["citations"],
+                final_state["token_usage"], final_state["status"],
+            )
+
+        cls.log_audit(
+            db=db, task_id=task_id, question=question, answer=final_state["answer"],
+            token_usage=final_state["token_usage"], status=final_state["status"], user_id=user_id, chat_id=chat_id,
+        )
+
+        return {
+            "answer": final_state["answer"], "citations": final_state["citations"],
+            "task_id": task_id, "token_usage": final_state["token_usage"],
+        }
+
+    @staticmethod
+    def initial_state(question, document_id, chat_id, top_k, threshold, history):
+        return {
             "question": question,
-            "history": snapshot.messages if snapshot else [],
+            "history": history,
             "retrieval_question": question,
             "rewrite_token_usage": {},
             "document_id": document_id,
@@ -259,31 +288,4 @@ class RAGService:
             "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             "status": "INITIALIZED",
             "error": None
-        }
-
-        final_state = rag_graph.invoke(initial_state)
-
-        if snapshot:
-            ConversationMemory.save(
-                db, snapshot, question, final_state["answer"], final_state["citations"],
-                final_state["token_usage"], final_state["status"],
-            )
-
-        # Record audit log
-        cls.log_audit(
-            db=db,
-            task_id=task_id,
-            question=question,
-            answer=final_state["answer"],
-            token_usage=final_state["token_usage"],
-            status=final_state["status"],
-            user_id=user_id,
-            chat_id=chat_id
-        )
-
-        return {
-            "answer": final_state["answer"],
-            "citations": final_state["citations"],
-            "task_id": task_id,
-            "token_usage": final_state["token_usage"]
         }

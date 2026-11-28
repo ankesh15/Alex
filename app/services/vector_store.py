@@ -1,11 +1,11 @@
 import math
 from typing import List, Dict, Any, Optional
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.services.embedding_service import EmbeddingService
 from app.config import settings
-from app.services.authorization import active_documents
+from app.services.authorization import documents_in_active_conversations
 
 
 def _cosine_distance_python(v1: List[float], v2: List[float]) -> float:
@@ -57,7 +57,10 @@ class VectorStoreService:
             query_stmt = (
                 db.query(DocumentChunk, Document, distance_expr.label("distance"))
                 .join(Document, DocumentChunk.document_id == Document.id)
-                .filter(Document.status == "READY", Document.user_id == user_id, *active_documents(user_id))
+                .filter(Document.status == "READY", Document.user_id == user_id,
+                        documents_in_active_conversations(user_id), DocumentChunk.embedding.is_not(None))
+                .options(load_only(Document.filename, Document.file_type),
+                         load_only(DocumentChunk.document_id, DocumentChunk.content, DocumentChunk.page_number))
             )
 
             if chat_id:
@@ -70,7 +73,7 @@ class VectorStoreService:
 
             output = []
             for chunk, doc, dist in results:
-                d_val = float(dist) if dist is not None else 0.0
+                d_val = float(dist)
                 sim_score = max(0.0, round(1.0 - d_val, 4))
                 output.append({
                     "chunk_id": chunk.id,
@@ -88,7 +91,9 @@ class VectorStoreService:
             query_stmt = (
                 db.query(DocumentChunk, Document)
                 .join(Document, DocumentChunk.document_id == Document.id)
-                .filter(Document.status == "READY", Document.user_id == user_id, *active_documents(user_id))
+                .filter(Document.status == "READY", Document.user_id == user_id,
+                        documents_in_active_conversations(user_id))
+                .options(load_only(Document.filename, Document.file_type))
             )
             if chat_id:
                 query_stmt = query_stmt.filter(Document.chat_id == chat_id)

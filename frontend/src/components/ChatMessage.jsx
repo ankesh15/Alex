@@ -1,12 +1,11 @@
 import React from 'react';
-import { Sparkles, AlertCircle } from 'lucide-react';
+import { Sparkles, RotateCcw } from 'lucide-react';
 import Citations from './Citations';
 import MessageContent from './MessageContent';
 import CopyButton from './CopyButton';
-import { RefreshCw } from 'lucide-react';
 
-export default function ChatMessage({ message, onRecover, recoveryDisabled }) {
-  const { role, content, citations, attachments, error, tokenUsage } = message;
+export default function ChatMessage({ message, onRegenerate }) {
+  const { role, content, citations, attachments, streaming, interrupted, tokenUsage } = message;
 
   const formatFileSize = (bytes) => {
     if (!bytes) return '0 B';
@@ -47,6 +46,7 @@ export default function ChatMessage({ message, onRecover, recoveryDisabled }) {
         <div className="bg-slate-100 border border-slate-200/60 text-slate-900 rounded-2xl rounded-tr-sm px-4 py-2.5 max-w-[85%] sm:max-w-[75%] text-[15px] leading-7 whitespace-pre-wrap break-words text-left">
           {content}
         </div>
+        {content && <div className="mt-2"><CopyButton text={content} label="Copy message" /></div>}
       </div>
     );
   }
@@ -68,23 +68,19 @@ export default function ChatMessage({ message, onRecover, recoveryDisabled }) {
           )}
         </div>
 
-        {error ? (
-          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-start space-x-2">
-            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-medium">Unable to complete this request</p>
-              <p className="mt-0.5">{content}</p>
-              {onRecover && <button type="button" onClick={onRecover} disabled={recoveryDisabled} className="message-action mt-2"><RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />Reload conversation</button>}
-            </div>
-          </div>
-        ) : (
-          <MessageContent content={content} />
-        )}
+        {streaming || interrupted ? (
+          <p className="whitespace-pre-wrap break-words leading-7" aria-busy={streaming || undefined}>{content}</p>
+        ) : <MessageContent content={content} />}
 
         {citations && citations.length > 0 && (
           <Citations citations={citations} />
         )}
-        {!error && content && <div className="mt-3"><CopyButton text={content} /></div>}
+        {!streaming && (content || onRegenerate) && <div className="mt-3 flex flex-wrap gap-2">
+          {content && <CopyButton text={content} />}
+          {onRegenerate && <button type="button" onClick={onRegenerate} className="message-action">
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />Regenerate answer
+          </button>}
+        </div>}
       </div>
     </div>
   );

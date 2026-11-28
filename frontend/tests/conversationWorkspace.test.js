@@ -9,7 +9,7 @@ const page = (label, options = {}) => ({ messages: [
 ], next_before_turn: null, through_turn: 1, ...options });
 
 function harness(extra = {}, storage = null) {
-  const rows = new Map(['a', 'b'].map(id => [id, { id, title: `Chat ${id}`, updated_at: '2026-10-13T00:00:00Z', last_scope: 'general' }]));
+  const rows = new Map(['a', 'b'].map(id => [id, { id, title: `Chat ${id}`, revision: 1, updated_at: '2026-10-13T00:00:00Z', last_scope: 'general' }]));
   const history = new Map(['a', 'b'].map(id => [id, page(id)]));
   let counter = 0;
   const calls = [];
@@ -18,14 +18,28 @@ function harness(extra = {}, storage = null) {
     async fetchConversation(id) { if (!rows.has(id)) throw Object.assign(new Error('Unavailable'), { status: 404 }); return { ...rows.get(id) }; },
     async fetchMessages(id, options) { calls.push(['history', id, options]); return history.get(id) || { messages: [], next_before_turn: null, through_turn: 0 }; },
     async fetchDocuments(id) { calls.push(['documents', id]); return { documents: [] }; },
-    async createConversation() { const id = `created-${++counter}`; const row = { id, title: 'New chat', last_scope: 'general' }; rows.set(id, row); return row; },
+    async createConversation() { const id = `created-${++counter}`; const row = { id, title: 'New chat', last_scope: 'general', revision: 0 }; rows.set(id, row); return row; },
     async renameConversation(id, title) { const row = { ...rows.get(id), title }; rows.set(id, row); return row; },
     async deleteConversation(id) { calls.push(['delete', id]); rows.delete(id); history.delete(id); return { id, cleanup_pending: 0 }; },
-    async askAlexGeneral(question, id) { calls.push(['general', question, id]); const response = { answer: `${id} persisted reply` };
-      history.set(id, page(id, { messages: [...(history.get(id)?.messages || []), { id: 'server-user', role: 'user', content: question }, { id: 'server-assistant', role: 'assistant', content: response.answer }], through_turn: 2 }));
-      rows.set(id, { ...rows.get(id), title: 'Saved title' }); return response; },
+    async askAlexGeneral(question, id) { calls.push(['general', question, id]); return { answer: `${id} persisted reply` }; },
     async askAlex(question, documentId, topK, id) { calls.push(['rag', question, documentId, topK, id]); return { answer: 'Document reply', citations: [{ filename: 'paper.txt' }] }; },
     async uploadDocument(file, id) { calls.push(['upload', id]); return { id: 'uploaded', status: 'READY', filename: file.name }; },
+    async streamChat(payload, onDelta) {
+      const { chat_id: id, question, scope, request_id: turnId } = payload;
+      const response = scope === 'general' ? await api.askAlexGeneral(question, id)
+        : await api.askAlex(question, payload.document_id ?? null, 5, id);
+      onDelta(response.answer);
+      const messages = [
+        { id: `${turnId}:user`, turn_id: turnId, role: 'user', content: question },
+        { id: `${turnId}:assistant`, turn_id: turnId, role: 'assistant', content: response.answer, citations: response.citations },
+      ];
+      const revision = payload.expected_revision + 1;
+      if (rows.has(id)) {
+        history.set(id, page(id, { messages: [...(history.get(id)?.messages || []), ...messages], through_turn: revision }));
+        rows.set(id, { ...rows.get(id), title: 'Saved title', revision });
+      }
+      return { messages, revision };
+    },
     ...extra,
   };
   return { controller: createConversationWorkspace({ api, userId: 'alice', storage }), api, rows, history, calls };
@@ -41,6 +55,38 @@ test('reopening uses saved messages and continues the same server conversation',
   await controller.open('a');
   assert.equal(controller.getState().messages.at(-1).content, 'a persisted reply');
   assert.equal(controller.getState().active.title, 'Saved title');
+});
+
+test('a document list failure leaves the saved conversation usable', async () => {
+  const { controller } = harness({ async fetchDocuments() { throw new Error('Documents unavailable'); } });
+  assert.equal(await controller.open('a'), true);
+  assert.equal(controller.getState().historyError, null);
+  assert.equal(controller.getState().documentsError, 'Documents unavailable');
+  assert.equal(controller.getState().messages[1].content, 'a answer');
+});
+
+test('an older document response cannot undo a successful deletion', async () => {
+  const stale = deferred();
+  const document = { id: 'document-a', status: 'READY' };
+  let loads = 0;
+  const { controller } = harness({ fetchDocuments: () => ++loads === 1 ? Promise.resolve({ documents: [document] }) : stale.promise });
+  await controller.open('a');
+  const refresh = controller.refreshDocuments();
+  controller.documentDeleted(document.id);
+  stale.resolve({ documents: [document] });
+  await refresh;
+  assert.deepEqual(controller.getState().documents, []);
+  assert.equal(controller.getState().documentsLoading, false);
+});
+
+test('a draft is accepted only after its conversation exists', async () => {
+  const { controller } = harness({ async createConversation() { throw new Error('Storage unavailable'); } });
+  let accepted = false;
+  await controller.send('Keep this draft', null, () => { accepted = true; });
+  assert.equal(accepted, false);
+  await controller.open('a');
+  await controller.send('Keep this draft', null, () => { accepted = true; });
+  assert.equal(accepted, true);
 });
 
 test('conversation pagination appends, deduplicates and terminates', async () => {
@@ -220,11 +266,11 @@ test('failed or still-processing uploads do not become searchable attachments', 
     await controller.upload({ name: 'notes.txt' });
     const state = controller.getState();
     assert.equal(state.documents[0].status, status);
-    assert.deepEqual(state.attachedFiles, []);
+    assert.equal(state.attachedFiles.some(document => document.status === 'READY'), false);
     assert.equal(state.scope, 'general');
     assert.equal(state.isUploading, false);
     assert.ok(!state.notice?.includes('ready to use'));
-    if (status === 'FAILED') assert.match(state.documentsError, /could not be processed/);
+    if (status === 'FAILED') assert.match(state.documentsError, /could not be indexed/);
   }
 });
 
@@ -248,4 +294,59 @@ test('duplicate submission while an answer is pending makes only one API call', 
   result.resolve({ answer: 'Saved answer' });
   await first;
   assert.equal(controller.getState().messages.filter(m => m.content === 'Saved answer').length, 1);
+});
+
+test('stop retains the partial answer and retry reuses the same request without duplicate messages', async () => {
+  const requests = [];
+  const { controller } = harness({ async streamChat(payload, onDelta, signal) {
+    requests.push(payload);
+    if (requests.length === 1) {
+      onDelta('Partial');
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+    return { revision: 2, messages: [
+      { id: 'saved:user', role: 'user', content: payload.question },
+      { id: 'saved:assistant', role: 'assistant', turn_id: 'saved', content: 'Recovered answer' },
+    ] };
+  } });
+  await controller.open('a');
+  const running = controller.send('Keep one question');
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(controller.getState().messages.at(-1).content, 'Partial');
+  controller.stopGeneration();
+  await running;
+  assert.equal(controller.getState().generationIssue.stopped, true);
+  await controller.retryGeneration();
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(controller.getState().messages.filter(message => message.content === 'Keep one question').length, 1);
+  assert.equal(controller.getState().messages.at(-1).content, 'Recovered answer');
+});
+
+test('queued composer attachment is selected only after processing completes', async () => {
+  let status = 'PENDING';
+  const current = () => ({ id: 'upload', filename: 'notes.txt', status });
+  const { controller } = harness({ async fetchDocuments() { return { documents: [current()] }; },
+    async uploadDocument() { return current(); } });
+  await controller.open('a');
+  await controller.upload({ name: 'notes.txt' });
+  assert.equal(controller.getState().scope, 'general');
+  status = 'READY';
+  await controller.refreshDocuments(undefined, true);
+  assert.equal(controller.getState().scope, 'upload');
+  assert.equal(controller.getState().attachedFiles[0].status, 'READY');
+});
+
+test('regenerate keeps the original question and replaces the latest answer', async () => {
+  const original = [{ id: 'turn:user', role: 'user', content: 'Original question' },
+    { id: 'turn:assistant', role: 'assistant', content: 'Old answer', turn_id: 'turn' }];
+  const { controller, history } = harness({ async streamChat(payload, onDelta) {
+    assert.equal(payload.regenerate_turn_id, 'turn');
+    assert.equal(payload.question, undefined);
+    onDelta('New answer');
+    return { revision: 2, messages: [original[0], { ...original[1], content: 'New answer' }] };
+  } });
+  history.set('a', page('a', { messages: original }));
+  await controller.open('a');
+  await controller.regenerate();
+  assert.deepEqual(controller.getState().messages.map(message => message.content), ['Original question', 'New answer']);
 });

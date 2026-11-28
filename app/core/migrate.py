@@ -1,49 +1,68 @@
-"""Apply the additive memory migration explicitly before a production deployment."""
+"""Apply the additive database migrations before a production deployment."""
+from contextlib import contextmanager
 from pathlib import Path
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy import inspect
 from app.core.db import engine
 
 
-def migrate_memory(db_engine: Engine = engine) -> None:
+@contextmanager
+def _migration_connection(db_engine: Engine):
+    with db_engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            # Serialize check-and-create DDL when two releases run migrations together.
+            connection.exec_driver_sql("SELECT pg_advisory_xact_lock(294331990)")
+        yield connection
+
+
+def _migrate_memory(connection: Connection) -> None:
     path = Path(__file__).resolve().parents[2] / "migrations" / "001_conversation_memory.sql"
     # This migration contains plain DDL only, without semicolons inside literals.
     statements = path.read_text(encoding="utf-8").split(";")
-    with db_engine.begin() as connection:
-        for statement in statements:
-            if statement.strip():
-                connection.execute(text(statement))
+    for statement in statements:
+        if statement.strip():
+            connection.execute(text(statement))
+
+
+def migrate_memory(db_engine: Engine = engine) -> None:
+    with _migration_connection(db_engine) as connection:
+        _migrate_memory(connection)
+
+
+def _migrate_auth(connection: Connection) -> None:
+    _migrate_memory(connection)
+    if connection.dialect.name == "postgresql":
+        path = Path(__file__).resolve().parents[2] / "migrations" / "002_user_auth.sql"
+        # Trusted migration text contains a DO block: do not split on semicolons.
+        connection.exec_driver_sql(path.read_text(encoding="utf-8"))
+    elif connection.dialect.name == "sqlite":
+        # Additive support for migration tests; production remains PostgreSQL.
+        from app.models.user import User, UserSession, AuthRateLimit
+        for table in [User.__table__, UserSession.__table__, AuthRateLimit.__table__]:
+            table.create(connection, checkfirst=True)
+        for table in ["conversations", "conversation_turns", "documents", "agent_audit_logs"]:
+            inspector = inspect(connection)
+            if inspector.has_table(table):
+                if "user_id" not in {c["name"] for c in inspector.get_columns(table)}:
+                    connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR(36) "
+                                               "REFERENCES users(id)")
+                connection.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)")
+        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_conversations_id_user "
+                                   "ON conversations (id, user_id)")
+        # SQLite cannot add composite FKs without rebuilding tables; no destructive rebuild.
+    else:
+        raise RuntimeError("Authentication migrations support PostgreSQL and SQLite test databases only.")
 
 
 def migrate_auth(db_engine: Engine = engine) -> None:
-    """Repeatable upgrade; production PostgreSQL gets composite ownership constraints."""
-    migrate_memory(db_engine)
-    with db_engine.begin() as connection:
-        if connection.dialect.name == "postgresql":
-            path = Path(__file__).resolve().parents[2] / "migrations" / "002_user_auth.sql"
-            # Trusted migration text contains a DO block: do not split on semicolons.
-            connection.exec_driver_sql(path.read_text(encoding="utf-8"))
-        elif connection.dialect.name == "sqlite":
-            # Additive support for migration tests; production remains PostgreSQL.
-            from app.models.user import User, UserSession, AuthRateLimit
-            for table in [User.__table__, UserSession.__table__, AuthRateLimit.__table__]:
-                table.create(connection, checkfirst=True)
-            for table in ["conversations", "conversation_turns", "documents", "agent_audit_logs"]:
-                inspector = inspect(connection)
-                if inspector.has_table(table):
-                    if "user_id" not in {c["name"] for c in inspector.get_columns(table)}:
-                        connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR(36) REFERENCES users(id)")
-                    connection.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)")
-            connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_conversations_id_user ON conversations (id, user_id)")
-            # SQLite cannot add composite FKs without rebuilding tables; no destructive rebuild.
-        else:
-            raise RuntimeError("Authentication migrations support PostgreSQL and SQLite test databases only.")
+    with _migration_connection(db_engine) as connection:
+        _migrate_auth(connection)
 
 
 def migrate_history(db_engine: Engine = engine) -> None:
-    migrate_auth(db_engine)
-    with db_engine.begin() as connection:
+    with _migration_connection(db_engine) as connection:
+        _migrate_auth(connection)
         if connection.dialect.name == "postgresql":
             path = Path(__file__).resolve().parents[2] / "migrations" / "003_persistent_history.sql"
             connection.exec_driver_sql(path.read_text(encoding="utf-8"))
@@ -70,6 +89,35 @@ def migrate_history(db_engine: Engine = engine) -> None:
                 WHERE user_id IS NOT NULL AND deleted_at IS NULL AND title='New chat' AND title_is_custom=0""")
 
 
+def migrate_phase1(db_engine: Engine = engine) -> None:
+    migrate_history(db_engine)
+    with _migration_connection(db_engine) as connection:
+        if connection.dialect.name == "postgresql":
+            path = Path(__file__).resolve().parents[2] / "migrations" / "004_streaming_and_ingestion.sql"
+            connection.exec_driver_sql(path.read_text(encoding="utf-8"))
+            return
+
+        for table, definitions in {
+            "conversation_turns": {"stream_request_id": "VARCHAR(36)", "stream_request_hash": "VARCHAR(64)"},
+            "documents": {"content_sha256": "VARCHAR(64)", "processing_progress": "INTEGER NOT NULL DEFAULT 0",
+                          "processing_attempts": "INTEGER NOT NULL DEFAULT 0", "processing_lease": "VARCHAR(36)",
+                          "processing_lease_until": "TIMESTAMP"},
+        }.items():
+            inspector = inspect(connection)
+            if not inspector.has_table(table):
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, definition in definitions.items():
+                if name not in existing:
+                    connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_conversation_stream_request "
+                                   "ON conversation_turns (conversation_id, stream_request_id)")
+        if inspect(connection).has_table("documents"):
+            connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_documents_owner_content "
+                                       "ON documents (user_id, COALESCE(chat_id, ''), content_sha256) "
+                                       "WHERE content_sha256 IS NOT NULL AND status <> 'DELETING'")
+
+
 if __name__ == "__main__":
-    migrate_history()
-    print("Conversation memory, authentication and persistent history migrations applied successfully.")
+    migrate_phase1()
+    print("ALEX database migrations applied successfully.")

@@ -3,16 +3,14 @@ import base64
 import json
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from fastapi import HTTPException
 from sqlalchemy import or_, and_
 from sqlalchemy.orm import Session
-from app.config import settings
 from app.models.conversation import Conversation, ConversationTurn
 from app.models.document import Document
-from app.models.document_chunk import DocumentChunk
 from app.models.audit_log import AgentAuditLog
 from app.services.authorization import owned_conversation
+from app.services.document_storage import cleanup_document_files, stage_document_deletion
 
 
 def summary(conversation: Conversation) -> dict:
@@ -39,7 +37,7 @@ def decode_cursor(cursor: str) -> tuple[datetime, str]:
         if updated.tzinfo is None:
             raise ValueError()
         return updated.astimezone(timezone.utc), data[1]
-    except (ValueError, TypeError, UnicodeError):
+    except (ValueError, TypeError, OverflowError):
         raise HTTPException(status_code=422, detail="Invalid conversation cursor.") from None
 
 
@@ -111,7 +109,8 @@ class ConversationService:
         history = cls.history(db, user_id, chat_id, limit, before_turn, through_turn)
         messages = []
         for turn in history.pop("turns"):
-            common = {"turn_number": turn["turn_number"], "scope": turn["scope"], "created_at": turn["created_at"]}
+            common = {"turn_id": turn["id"], "turn_number": turn["turn_number"],
+                      "scope": turn["scope"], "created_at": turn["created_at"]}
             messages.extend([
                 {**common, "id": f"{turn['id']}:user", "role": "user", "content": turn["question"]},
                 {**common, "id": f"{turn['id']}:assistant", "role": "assistant", "content": turn["answer"],
@@ -119,8 +118,8 @@ class ConversationService:
             ])
         return {**history, "messages": messages}
 
-    @classmethod
-    def delete(cls, db: Session, user_id: str, chat_id: str) -> dict:
+    @staticmethod
+    def delete(db: Session, user_id: str, chat_id: str) -> dict:
         conversation = owned_conversation(db, chat_id, user_id, include_deleted=True, lock=True)
         if conversation.deleted_at is None:
             now = datetime.now(timezone.utc)
@@ -132,33 +131,10 @@ class ConversationService:
                 conversation_id=chat_id, user_id=user_id).delete(synchronize_session=False)
             db.query(AgentAuditLog).filter_by(chat_id=chat_id, user_id=user_id).update(
                 {"input_data": None, "output_result": None}, synchronize_session=False)
-            documents = db.query(Document).filter_by(chat_id=chat_id, user_id=user_id).all()
-            for document in documents:
-                db.query(DocumentChunk).filter_by(document_id=document.id).delete(synchronize_session=False)
-                document.status = "DELETING"
-                document.extracted_text = None
-                document.error_message = None
-                document.filename = "Deleted document"
+            documents = (db.query(Document).filter_by(chat_id=chat_id, user_id=user_id)
+                         .order_by(Document.id).with_for_update().all())
+            stage_document_deletion(db, documents)
             db.commit()
         # Storage is not transactional. Keep DELETING metadata for retry on disk failure.
-        pending = cls.cleanup_documents(db, user_id, chat_id)
+        pending = cleanup_document_files(db, db.query(Document).filter_by(chat_id=chat_id, user_id=user_id))
         return {"id": chat_id, "status": "deleted", "cleanup_pending": pending}
-
-    @staticmethod
-    def cleanup_documents(db: Session, user_id: str, chat_id: str) -> int:
-        documents = db.query(Document).filter_by(chat_id=chat_id, user_id=user_id, status="DELETING").all()
-        storage = Path(settings.STORAGE_DIR).resolve()
-        pending = 0
-        for document in documents:
-            path = (storage / document.stored_filename).resolve()
-            if path == storage or storage not in path.parents:
-                pending += 1
-                continue
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pending += 1
-                continue
-            db.delete(document)
-        db.commit()
-        return pending

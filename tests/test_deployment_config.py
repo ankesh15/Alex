@@ -1,10 +1,9 @@
-import os
 import pytest
 from sqlalchemy import create_engine
 from fastapi.testclient import TestClient
 from app.config import Settings
 from app.api.main import app
-from app.api.v1.endpoints.documents import _safe_file_path
+from app.services.document_storage import safe_file_path
 from app.core.db import normalize_database_url
 
 
@@ -71,18 +70,22 @@ def test_health_check_endpoints():
 
 def test_safe_file_path_defense():
     # Normal stored UUID filename
-    safe_path = _safe_file_path("123e4567-e89b-12d3-a456-426614174000.pdf")
+    safe_path = safe_file_path("123e4567-e89b-12d3-a456-426614174000.pdf")
     assert safe_path is not None
-    assert safe_path.endswith("123e4567-e89b-12d3-a456-426614174000.pdf")
+    assert safe_path.name == "123e4567-e89b-12d3-a456-426614174000.pdf"
 
     # Directory traversal attempts
-    assert _safe_file_path("../../etc/passwd") is None
-    assert _safe_file_path("../../../app/config.py") is None
-    assert _safe_file_path("/etc/shadow") is None
-    assert _safe_file_path("") is None
-    assert _safe_file_path(None) is None
+    assert safe_file_path("../../etc/passwd") is None
+    assert safe_file_path("../../../app/config.py") is None
+    assert safe_file_path("/etc/shadow") is None
+    assert safe_file_path("") is None
+    assert safe_file_path(None) is None
 
 
-def test_storage_dir_exists_on_startup():
+def test_storage_dir_exists_on_startup(tmp_path, monkeypatch):
     from app.config import settings
-    assert os.path.exists(settings.STORAGE_DIR)
+    storage_dir = tmp_path / "documents"
+    monkeypatch.setattr(settings, "STORAGE_DIR", str(storage_dir))
+    monkeypatch.setattr("app.api.main.init_db", lambda: None)
+    with TestClient(app):
+        assert storage_dir.is_dir()

@@ -1,3 +1,4 @@
+from threading import Lock
 from typing import List
 from fastembed import TextEmbedding
 from app.config import settings
@@ -10,11 +11,14 @@ class EmbeddingService:
     """
 
     _model: TextEmbedding | None = None
+    _model_lock = Lock()
 
     @classmethod
     def get_model(cls) -> TextEmbedding:
         if cls._model is None:
-            cls._model = TextEmbedding(model_name=settings.EMBEDDING_MODEL)
+            with cls._model_lock:
+                if cls._model is None:
+                    cls._model = TextEmbedding(model_name=settings.EMBEDDING_MODEL)
         return cls._model
 
     @classmethod

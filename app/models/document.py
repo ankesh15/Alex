@@ -1,14 +1,19 @@
 import uuid
 import datetime
-from sqlalchemy import Column, String, Text, Integer, DateTime, ForeignKey, ForeignKeyConstraint
+from sqlalchemy import Column, String, Text, Integer, DateTime, ForeignKey, ForeignKeyConstraint, Index, func, text
 from sqlalchemy.orm import relationship
 from app.core.db import Base
 
 
 class Document(Base):
     __tablename__ = "documents"
-    __table_args__ = (ForeignKeyConstraint(["chat_id", "user_id"], ["conversations.id", "conversations.user_id"],
-                                         name="fk_document_conversation_owner"),)
+    __table_args__ = (
+        ForeignKeyConstraint(["chat_id", "user_id"], ["conversations.id", "conversations.user_id"],
+                             name="fk_document_conversation_owner"),
+        Index("uq_documents_owner_content", "user_id", func.coalesce(text("chat_id"), ""), "content_sha256",
+              unique=True, postgresql_where=text("content_sha256 IS NOT NULL AND status <> 'DELETING'"),
+              sqlite_where=text("content_sha256 IS NOT NULL AND status <> 'DELETING'")),
+    )
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), index=True)
     chat_id = Column(String(64), nullable=True, index=True)
@@ -19,6 +24,11 @@ class Document(Base):
     file_size = Column(Integer, nullable=False)
     status = Column(String(20), default="PROCESSING", index=True)
     error_message = Column(Text, nullable=True)
+    content_sha256 = Column(String(64), nullable=True)
+    processing_progress = Column(Integer, nullable=False, default=0, server_default="0")
+    processing_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    processing_lease = Column(String(36), nullable=True)
+    processing_lease_until = Column(DateTime(timezone=True), nullable=True)
 
     # JSON-encoded array of extracted pages: [{"text": "...", "page_number": int|None}]
     extracted_text = Column(Text, nullable=True)

@@ -1,11 +1,22 @@
 import React, { useState } from 'react';
 import { FileText, Trash2, CheckCircle, Clock, XCircle, AlertTriangle } from 'lucide-react';
-import { deleteDocument } from '../services/api';
+import { deleteDocument, retryDocument } from '../services/api';
 
-export default function DocumentList({ documents, isLoading, error, onRetry, onDocumentDeleted }) {
+export default function DocumentList({ documents, isLoading, error, onRetry, onRetrySettled, onDocumentDeleted }) {
   const [deletingId, setDeletingId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [deleteError, setDeleteError] = useState('');
+  const [retryingId, setRetryingId] = useState(null);
+
+  const retry = async id => {
+    setRetryingId(id);
+    setDeleteError('');
+    try {
+      await retryDocument(id);
+      await onRetrySettled?.();
+    } catch (err) { setDeleteError(err.message); }
+    finally { setRetryingId(null); }
+  };
 
   const handleDelete = async (docId) => {
     setDeletingId(docId);
@@ -56,6 +67,10 @@ export default function DocumentList({ documents, isLoading, error, onRetry, onD
             <span>Processing</span>
           </span>
         );
+      case 'PENDING':
+        return <span className="text-xs font-medium text-slate-600">Queued</span>;
+      case 'DELETING':
+        return <span className="text-xs font-medium text-amber-700">File cleanup pending</span>;
       case 'FAILED':
         return (
           <span className="inline-flex items-center space-x-1 text-xs font-medium bg-red-50 text-red-700 px-2 py-0.5 rounded-full border border-red-200/50">
@@ -130,19 +145,28 @@ export default function DocumentList({ documents, isLoading, error, onRetry, onD
                     <span>•</span>
                     <span>{formatDate(doc.created_at)}</span>
                   </div>
+                  {['PENDING', 'PROCESSING'].includes(doc.status) && <div className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+                    <progress className="h-2 w-24 max-w-full accent-sky-600" value={doc.processing_progress ?? 0} max={100}
+                      aria-label={`Indexing progress for ${doc.filename}`} />{doc.processing_progress ?? 0}%
+                  </div>}
+                  {doc.status === 'FAILED' && doc.error_message && <p className="mt-1 text-xs text-red-700">{doc.error_message}</p>}
                 </div>
               </div>
 
               {/* Status & Actions */}
               <div className="flex items-center justify-between sm:justify-end space-x-3 shrink-0">
                 {renderStatusBadge(doc.status)}
+                {doc.status === 'FAILED' && <button type="button" disabled={!!retryingId || !!deletingId}
+                  className="secondary-button text-xs" onClick={() => retry(doc.id)}>
+                  {retryingId === doc.id ? 'Queuing…' : 'Retry processing'}
+                </button>}
 
                 {confirmDeleteId === doc.id ? (
                   <div className="flex items-center space-x-1.5 bg-red-50 p-1 rounded-md border border-red-200">
                     <span className="text-xs text-red-700 px-1">Confirm?</span>
                     <button
                       type="button"
-                      disabled={deletingId === doc.id}
+                      disabled={!!deletingId}
                       onClick={() => handleDelete(doc.id)}
                       className="text-xs font-semibold bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 rounded transition-colors"
                     >
@@ -159,6 +183,7 @@ export default function DocumentList({ documents, isLoading, error, onRetry, onD
                 ) : (
                   <button
                     type="button"
+                    disabled={!!deletingId}
                     onClick={() => setConfirmDeleteId(doc.id)}
                     className="p-2.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
                     title="Delete document"

@@ -6,13 +6,19 @@ import { createServer } from 'vite';
 
 // Compile JSX with the project's existing Vite toolchain; no browser or HTTP access.
 let compiler;
-let Header, Sidebar, ChatInput, ChatMessage;
+let Header, Sidebar, ChatInput, ChatMessage, CodeTokens, DocumentList;
 before(async () => {
-  compiler = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
+  compiler = await createServer({
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
   Header = (await compiler.ssrLoadModule('/src/components/Header.jsx')).default;
   Sidebar = (await compiler.ssrLoadModule('/src/components/ConversationSidebar.jsx')).default;
   ChatInput = (await compiler.ssrLoadModule('/src/components/ChatInput.jsx')).default;
   ChatMessage = (await compiler.ssrLoadModule('/src/components/ChatMessage.jsx')).default;
+  CodeTokens = (await compiler.ssrLoadModule('/src/components/CodeTokens.jsx')).default;
+  DocumentList = (await compiler.ssrLoadModule('/src/components/DocumentList.jsx')).default;
 });
 after(async () => { await compiler?.close(); });
 const render = (Component, props = {}) => renderToStaticMarkup(React.createElement(Component, props));
@@ -77,8 +83,36 @@ test('assistant actions copy real content and preserve source metadata while esc
   assert.doesNotMatch(html, /<script>/);
 });
 
-test('failed messages offer reload recovery, not an unsupported regeneration endpoint', () => {
-  const html = render(ChatMessage, { message: { role: 'assistant', content: 'Storage unavailable', error: true }, onRecover() {} });
-  assert.match(html, /Reload conversation/);
-  assert.doesNotMatch(html, /Copy response|Regenerate/);
+test('syntax highlighting escapes code and falls back for unsupported languages', () => {
+  const sample = 'const tag = "<script>"';
+  assert.match(render(CodeTokens, { language: 'js', text: sample }), /hljs-keyword/);
+  assert.match(render(CodeTokens, { language: 'unknown', text: sample }), /&lt;script&gt;/);
+});
+
+test('document progress and retry controls are available to assistive technology', () => {
+  const html = render(DocumentList, { documents: [
+    { id: 'processing', filename: 'working.pdf', status: 'PROCESSING', processing_progress: 35 },
+    { id: 'failed', filename: 'failed.pdf', status: 'FAILED', error_message: 'Could not index the document.' },
+  ] });
+  assert.match(html, /aria-label="Indexing progress for working.pdf"/);
+  assert.match(html, /35%/);
+  assert.match(html, /Retry processing/);
+});
+
+test('Markdown renders tables and nested lists without executable links or remote images', () => {
+  const content = '## Report\n\n- First\n  - Second\n\n| Key | Value |\n| --- | --- |\n| a | **b** |\n\n[unsafe](javascript:alert) ![tracking](https://example.org/pixel)';
+  const html = render(ChatMessage, { message: { role: 'assistant', content } });
+  assert.match(html, /Response table/);
+  assert.match(html, /<strong>b<\/strong>/);
+  assert.match(html, /Second/);
+  assert.doesNotMatch(html, /javascript:|<img/);
+});
+
+test('generation controls have accessible labels and partial answers render as text', () => {
+  assert.match(render(ChatInput, { selectedScope: 'general', isLoading: true, onStopGeneration() {} }), /Stop generation/);
+  const html = render(ChatMessage, { message: { role: 'assistant', content: '<marker>', streaming: true } });
+  assert.match(html, /aria-busy="true"/);
+  assert.match(html, /&lt;marker&gt;/);
+  assert.match(render(ChatMessage, { message: { role: 'assistant', content: 'Answer' }, onRegenerate() {} }), /Regenerate answer/);
+  assert.match(render(ChatMessage, { message: { role: 'user', content: 'Question' } }), /Copy message/);
 });

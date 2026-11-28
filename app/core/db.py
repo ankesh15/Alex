@@ -60,3 +60,10 @@ def init_db():
         raise RuntimeError("History schema is missing. Run python -m app.core.migrate before deployment.")
     if "chat_id" not in {c["name"] for c in inspector.get_columns("agent_audit_logs")}:
         raise RuntimeError("History audit schema is missing. Run python -m app.core.migrate before deployment.")
+    for table, expected in {
+        "conversation_turns": {"stream_request_id", "stream_request_hash"},
+        "documents": {"content_sha256", "processing_progress", "processing_attempts", "processing_lease",
+                      "processing_lease_until"},
+    }.items():
+        if not expected.issubset({c["name"] for c in inspector.get_columns(table)}):
+            raise RuntimeError("Phase 1 schema is missing. Run python -m app.core.migrate before deployment.")

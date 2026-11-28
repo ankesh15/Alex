@@ -10,7 +10,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from app.core.db import normalize_database_url
-from app.core.migrate import migrate_memory, migrate_history as migrate_auth
+from app.core.migrate import migrate_memory, migrate_phase1 as migrate_auth
 from app.core.auth import throttle_auth
 from app.models.user import User, AuthRateLimit
 from app.models.conversation import Conversation, ConversationTurn
@@ -61,6 +61,8 @@ def test_real_postgres_upgrade_is_additive_repeatable_and_quarantines(legacy_eng
         assert turn.answer == "preserved answer" and turn.user_id is None
         document = db.get(Document, "legacy-doc")
         assert document.filename == "private.txt" and document.user_id is None
+        assert document.content_sha256 is None and document.processing_attempts == 0
+        assert turn.stream_request_id is None
         assert db.execute(text("SELECT output_result,user_id FROM agent_audit_logs WHERE task_id='legacy-audit'")).one() == ("preserved", None)
         db.add(User(id="owner", email="owner@example.test", password_hash="unused-test-hash"))
         db.commit()

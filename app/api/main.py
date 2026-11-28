@@ -1,4 +1,5 @@
 import os
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -8,14 +9,22 @@ from app.core.passwords import PasswordHashBusy
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.api.v1.router import api_router
-from app.core.db import init_db
+from app.core.db import SessionLocal, init_db
+from app.services.document_ingestion import DocumentWorker
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     os.makedirs(settings.STORAGE_DIR, exist_ok=True)
     init_db()
-    yield
+    worker = DocumentWorker(SessionLocal) if settings.DOCUMENT_WORKER_ENABLED else None
+    if worker:
+        worker.start()
+    try:
+        yield
+    finally:
+        if worker:
+            await asyncio.to_thread(worker.stop)
 
 
 app = FastAPI(
@@ -45,9 +54,15 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 
 @app.middleware("http")
 async def private_api_responses(request: Request, call_next):
-    response = await call_next(request)
+    size = request.headers.get("content-length", "")
+    max_length = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024 + 64 * 1024
+    if (request.method == "POST" and request.url.path == settings.API_V1_STR + "/documents/upload"
+            and size.isdigit() and (len(size) > 10 or int(size) > max_length)):
+        response = JSONResponse(status_code=413, content={"detail": "Upload request exceeds the size limit."})
+    else:
+        response = await call_next(request)
     if request.url.path.startswith(settings.API_V1_STR + "/"):
-        response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("Cache-Control", "no-store")
         response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 

@@ -1,6 +1,6 @@
 import os
 from typing import List, Dict, Any, Optional
-import fitz  # PyMuPDF
+import pymupdf
 import docx
 
 
@@ -38,15 +38,10 @@ class DocumentProcessor:
     def _extract_pdf(file_path: str) -> List[Dict[str, Optional[Any]]]:
         pages = []
         try:
-            doc = fitz.open(file_path)
-            for page_index in range(len(doc)):
-                page = doc[page_index]
-                text = page.get_text("text") or ""
-                pages.append({
-                    "text": text.strip(),
-                    "page_number": page_index + 1
-                })
-            doc.close()
+            with pymupdf.open(file_path) as doc:
+                for page_number, page in enumerate(doc, start=1):
+                    text = page.get_text("text") or ""
+                    pages.append({"text": text.strip(), "page_number": page_number})
         except Exception as e:
             raise ValueError(f"Failed to extract text from PDF: {str(e)}")
 

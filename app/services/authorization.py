@@ -7,11 +7,9 @@ from app.models.conversation import Conversation
 from app.models.document import Document
 
 
-def active_documents(user_id: str):
-    """Also exclude retained cleanup rows and documents in deleted conversations."""
+def documents_in_active_conversations(user_id: str):
     active_ids = select(Conversation.id).where(Conversation.user_id == user_id, Conversation.deleted_at.is_(None))
-    return (Document.status != "DELETING",
-            or_(Document.chat_id.is_(None), Document.chat_id.in_(active_ids)))
+    return or_(Document.chat_id.is_(None), Document.chat_id.in_(active_ids))
 
 
 def owned_conversation(db: Session, chat_id: str, user_id: str, *, create: bool = False,
@@ -42,14 +40,20 @@ def owned_conversation(db: Session, chat_id: str, user_id: str, *, create: bool 
     return conversation
 
 
-def owned_document(db: Session, document_id: str, user_id: str, chat_id: str | None = None) -> Document:
-    query = db.query(Document).filter(
-        Document.id == document_id, Document.user_id == user_id, Document.status != "DELETING")
+def owned_document(db: Session, document_id: str, user_id: str, chat_id: str | None = None, *,
+                   include_deleting: bool = False, lock: bool = False) -> Document:
+    query = db.query(Document).filter(Document.id == document_id, Document.user_id == user_id)
+    if not include_deleting:
+        query = query.filter(Document.status != "DELETING")
     if chat_id:
         query = query.filter(Document.chat_id == chat_id)
     document = query.first()
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
     if document.chat_id:
-        owned_conversation(db, document.chat_id, user_id)
+        owned_conversation(db, document.chat_id, user_id, lock=lock)
+    if lock:
+        document = query.populate_existing().with_for_update().first()
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
     return document

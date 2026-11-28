@@ -22,11 +22,11 @@ generation, authentication, and history.
 | Capability | What you can do |
 | --- | --- |
 | Document research | Ask questions across a conversation's documents or focus on one file. |
-| General chat | Talk to Gemini without document retrieval. |
+| Streaming chat | Read Gemini answers as they arrive, stop or retry generation, and regenerate the latest saved answer. |
 | Conversation memory | Ask follow-up questions using bounded, scope-specific dialogue context. |
 | Persistent history | Create, rename, reopen, and delete conversations from a responsive sidebar. |
 | Source references | Inspect retrieved filenames, page numbers when available, and similarity scores. |
-| Document ingestion | Upload PDF, DOCX, and TXT files, with a configurable size limit. |
+| Document ingestion | Queue PDF, DOCX, and UTF-8 TXT files, watch indexing progress, and retry failed jobs. |
 | Authentication | Sign up, sign in, and sign out using revocable server-side cookie sessions. |
 | User isolation | Access only your own conversations, exchanges, and documents. |
 
@@ -34,8 +34,7 @@ Conversation lists and message history are paginated. Switching chats guards aga
 late responses appearing in the wrong conversation. Starting a new chat retains
 previous messages and attached documents.
 
-Streaming responses, hybrid search, and an automated RAG evaluation framework are
-planned; they are not part of the current implementation.
+Hybrid search and automated RAG evaluation are planned for later phases.
 
 ## Architecture
 
@@ -44,7 +43,8 @@ flowchart TD
     Browser[React · Vite · Tailwind CSS] --> API[FastAPI · Authentication · Ownership checks]
     API --> History[Conversation and memory services]
     History --> DB[(PostgreSQL + pgvector)]
-    API --> Upload[Document extraction and chunking]
+    API --> DB
+    DB --> Upload[Document worker · extraction and chunking]
     Upload --> Embed[FastEmbed · Local embeddings]
     Embed --> DB
     Upload --> Files[Persistent document storage]
@@ -57,17 +57,18 @@ flowchart TD
 
 ### Document question answering
 
-1. **Ingest:** Validate the upload, extract text, and split it into overlapping chunks.
-   FastEmbed generates embeddings locally; PostgreSQL stores document metadata,
-   chunks, and vectors. Original files stay in configured document storage.
+1. **Ingest:** Upload validates and stores the file and queues a PostgreSQL row. An API-hosted
+   worker extracts and chunks text, then embeds batches with FastEmbed. The original file
+   stays in configured document storage. Retrieval uses documents whose indexing is complete.
 2. **Contextualize:** Load recent successful exchanges from the current conversation
    and retrieval scope. LangGraph uses that context to resolve follow-up references.
 3. **Retrieve:** Embed the question and search owner-authorized documents with
    pgvector cosine distance. Apply conversation/document filters and a relevance threshold.
 4. **Generate:** Give Gemini the retrieved context. If no relevant context is found,
    return an insufficient-context response instead of generating a document answer.
-5. **Persist:** Store a completed exchange atomically with its scope, citations, and
-   token usage. Revision checks reject competing stale writes with HTTP 409.
+5. **Persist:** Stream answer text over SSE and commit a completed exchange atomically with its scope,
+   citations, and token usage. Revision checks reject competing stale writes. Regeneration replaces
+   the last answer in place and loads prompt history from before the target exchange.
 
 Citations identify retrieved sources; they do not independently verify every generated
 claim. Conversation history helps interpret questions and is not treated as document evidence.
@@ -96,8 +97,9 @@ require authentication.
 | Document processing | PyMuPDF, python-docx, LangChain text splitters |
 | Infrastructure | Docker, Docker Compose, GitHub Actions, Railway and Vercel configuration |
 
-Redis and Celery are configured for background processing infrastructure. The current
-upload endpoint performs extraction and embedding during the request.
+The ingestion worker claims queued rows in PostgreSQL and runs in a separate thread in each enabled
+API process. File storage and the queue are durable across process restarts. Expired leases can be
+reclaimed, and completed chunks and vectors become searchable in one transaction.
 
 ## Getting started
 
@@ -194,7 +196,11 @@ build-time settings; keep Gemini and database credentials on the backend.
 | `GEMINI_MODEL` | `gemini-2.5-flash` |
 | `DATABASE_URL` | PostgreSQL connection string; use your deployment's credentials. |
 | `STORAGE_DIR` | `storage/documents`; use persistent storage in production. |
-| `MAX_UPLOAD_SIZE_MB` | `20`; the current frontend also enforces a 20 MB limit. |
+| `MAX_UPLOAD_SIZE_MB` | `20`; document listing advertises this limit to the frontend. |
+| `DOCUMENT_WORKER_ENABLED` | `true`; enable processing in this API process. |
+| `DOCUMENT_LEASE_SECONDS` | `900`; an interrupted job can be reclaimed after this lease expires. |
+| `DOCUMENT_MAX_TEXT_CHARS` | `4000000`; maximum text extracted from a document before indexing. |
+| `CHAT_STREAM_TIMEOUT_SECONDS` | `180`; time limit for a chat stream. |
 | `ALLOWED_ORIGINS` | Explicit, comma-separated frontend origins. |
 | `FRONTEND_URL` | Optional frontend origin added to the CORS allowlist. |
 | `VITE_API_URL` | Frontend API origin, such as `http://localhost:8000`, without `/api/v1`. |
@@ -241,6 +247,7 @@ Login and signup establish sessions and enforce origin and rate-limit checks.
 | Authentication | `POST /auth/logout` | Revoke the current session. |
 | Chat | `POST /chat` | Query authorized documents. |
 | Chat | `POST /chat/general` | Chat without document retrieval. |
+| Chat | `POST /chat/stream` | Stream a new answer or regenerate the latest saved answer. |
 | History | `POST /conversations` | Create a conversation with an optional title. |
 | History | `GET /conversations` | List owned conversations with cursor pagination. |
 | History | `GET /conversations/{id}` | Retrieve metadata and the last saved scope. |
@@ -248,9 +255,10 @@ Login and signup establish sessions and enforce origin and rate-limit checks.
 | History | `DELETE /conversations/{id}` | Delete a conversation and its attached content. |
 | History | `GET /conversations/{id}/messages` | Retrieve paginated user/assistant exchanges. |
 | History | `GET /chat/{chat_id}/history` | Retrieve the compatible turn-based history view. |
-| Documents | `POST /documents/upload` | Upload a file with an optional `chat_id`. |
+| Documents | `POST /documents/upload` | Create a queued document with an optional `chat_id`. |
 | Documents | `GET /documents` | List owned documents, optionally filtered by `chat_id`. |
 | Documents | `GET /documents/{document_id}` | Retrieve document details. |
+| Documents | `POST /documents/{document_id}/retry` | Queue an owned failed document again. |
 | Documents | `DELETE /documents/{document_id}` | Delete a document and its chunks. |
 | Documents | `DELETE /documents/chat/{chat_id}` | Delete a conversation's attached documents only. |
 
@@ -277,6 +285,45 @@ management/history operations. The existing chat endpoints can create a previous
 unknown ID for the authenticated owner; they cannot claim an existing foreign,
 unowned, or deleted ID.
 
+### Streaming chat
+
+Create or open an owned conversation first. Send its current `revision` as
+`expected_revision` with the authenticated `POST /chat/stream` request. The server
+also requires the session cookie and `X-CSRF-Token`.
+
+```json
+{
+  "chat_id": "your_conversation_id",
+  "request_id": "6d40459b-4764-48a8-aff8-f66486844e3b",
+  "expected_revision": 0,
+  "question": "Summarize my research notes",
+  "scope": "all"
+}
+```
+
+Use `general` for Gemini chat, `all` for the conversation's ready documents, or
+`document` with a `document_id`. To regenerate, send `regenerate_turn_id` from the
+latest assistant message with `chat_id`, `request_id`, and `expected_revision`.
+The server uses the stored question and scope for regeneration.
+
+The stream emits `start`, `delta` text events, then `done` with the committed
+messages and revision, or `error`. Keep-alive comments can arrive between events.
+An interrupted stream can be retried with the **same request body and request ID**.
+If the result committed before the connection dropped, retry returns its saved
+receipt. If the conversation has moved on and the result was superseded, reload
+history before starting another request. Closing the connection cancels generation.
+A database commit already in progress can finish, and retry recovers its receipt.
+The existing JSON chat endpoints remain available.
+
+### Document processing
+
+Upload returns HTTP 201 as soon as the file and queue record are saved. Reuploading
+identical bytes within the same account and conversation returns the existing record
+with HTTP 200 and `duplicate: true`. `GET /documents` exposes `status`,
+`processing_progress`, and `max_upload_size_mb`. The states are `PENDING`,
+`PROCESSING`, `READY` (completed), and `FAILED`. Failed jobs expose a safe error
+message and can be queued again with `POST /documents/{document_id}/retry`.
+
 ## Security and data lifecycle
 
 - Passwords use salted scrypt hashing. Opaque session tokens are stored as hashes in
@@ -286,8 +333,8 @@ unowned, or deleted ID.
 - Queries enforce authenticated ownership. PostgreSQL composite foreign keys also
   constrain conversation/message and conversation/document owner relationships.
 - Legacy records without owners remain quarantined and cannot be claimed by presenting an ID.
-- Uploads check extension, size, and nonempty content. UUID storage names and resolved
-  path checks protect filesystem boundaries. MIME/signature validation remains planned.
+- Uploads check file size, extension, PDF headers, DOCX archive structure and expanded size,
+  or valid UTF-8 text. UUID storage names and resolved path checks protect filesystem boundaries.
 
 **New Chat preserves earlier work.** Confirmed conversation deletion removes its
 exchanges, document text, vector chunks, and attached files. File cleanup failures
@@ -295,8 +342,8 @@ leave inaccessible cleanup records and support retry through the same owner's DE
 request. A minimal conversation tombstone prevents late requests from recreating it.
 Unattached documents and other conversations are unaffected.
 
-Linked RAG audit question/answer text is scrubbed during conversation deletion;
-operational metrics remain. Older audit rows without a reliable conversation link
+Linked RAG audit question/answer text is scrubbed during conversation deletion.
+Stateless RAG requests store only operational metrics. Older audit rows without a reliable conversation link
 and backup copies require a separate operational retention policy. See the
 [history design and deletion semantics](docs/feature5-history.md) for details.
 
@@ -330,8 +377,8 @@ npm run build
 
 Coverage includes authentication, ownership, memory isolation, pagination, deletion,
 reopening, and stale asynchronous responses. There is currently no frontend lint
-script. GitHub Actions runs backend lint/tests and Docker build validation; frontend
-and optional PostgreSQL integration checks are not yet included in that workflow.
+script. GitHub Actions runs backend lint, tests with PostgreSQL and pgvector, Docker
+build validation, and frontend tests and build.
 
 ## Deployment
 
@@ -350,13 +397,17 @@ Before rolling out an upgraded backend:
 4. Set `APP_ENV=production`, `SESSION_COOKIE_SECURE=true`, trusted frontend origins,
    and HTTPS. The container listens on the supplied `PORT` (default `8000`).
 
-Migrations 001–003 are additive and repeatable. They preserve existing records and
+Migrations 001–004 are additive and repeatable. They preserve existing records and
 leave unowned legacy data quarantined. No destructive rollback migration is provided.
 
 Docker Compose is a development stack with bind mounts and a reload-enabled web
 service. If running its API container, configure `DATABASE_URL` to use the `postgres`
-service hostname rather than `localhost`; Redis/Celery URLs likewise use `redis`.
+service hostname rather than `localhost`.
 Run the migration command inside the configured web image before starting the API.
+
+Run at least one ingestion-enabled API process. Replicas that process or serve the same
+documents need access to the same persistent `STORAGE_DIR`. Configure any reverse proxy
+to forward SSE without buffering and allow connections up to the chat stream timeout.
 
 ### Frontend
 
@@ -380,35 +431,32 @@ Alex/
 │   ├── config.py              # Environment-backed settings
 │   ├── core/                  # Database, migrations, authentication, and Gemini client
 │   ├── models/                # Users, sessions, conversations, turns, documents, and audit
-│   ├── services/              # Memory, history, authorization, ingestion, and retrieval
-│   └── tasks/                 # Celery task modules
+│   └── services/              # Memory, history, authorization, ingestion, and retrieval
 ├── frontend/
 │   ├── src/auth/              # Authentication provider and screens
 │   ├── src/components/        # Chat, history sidebar, documents, and citations
 │   ├── src/services/          # Credentialed API client
 │   ├── src/state/             # Conversation workspace controller and React hook
 │   └── tests/                 # API and workspace regression tests
-├── migrations/                # Additive SQL migrations 001–003
+├── migrations/                # Additive SQL migrations 001–004
 ├── tests/                     # Backend unit and integration tests
 ├── docs/                      # Architecture decisions and implementation reports
 ├── .github/workflows/         # CI checks
 ├── .env.example               # Backend configuration template
-├── docker-compose.yml         # Local PostgreSQL, Redis, API, and worker services
+├── docker-compose.yml         # Local PostgreSQL and API with ingestion worker
 ├── Dockerfile
 └── requirements.txt
 ```
 
 ## Roadmap
 
-- Token streaming, cancellation, and incremental response rendering.
 - Hybrid vector/full-text retrieval with configurable result fusion.
 - Reproducible RAG evaluation for retrieval, faithfulness, citations, and latency.
-- Background document ingestion using the configured worker infrastructure.
 - Email verification, account recovery, and additional identity protections.
 - Scheduled cleanup retries, storage quotas, and operational retention tooling.
 
-Current limitations include synchronous ingestion, no cross-tab live synchronization,
-and no published production-scale retrieval or answer-quality benchmarks.
+Current limitations include manual recovery after a tab is closed, no cross-tab live
+synchronization, and no published production-scale retrieval or answer-quality benchmarks.
 
 ## Documentation and contributing
 

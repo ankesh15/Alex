@@ -41,3 +41,8 @@ test('shortcuts respect modifiers, composition, handled events and auto-repeat',
   }
   assert.equal(isNewConversationShortcut(shortcut({ key: 'Escape' })), false);
 });
+test('new tokens notify a reader who has scrolled away from the same answer', () => {
+  const prior = { first: 'a', last: 'b', tailLength: 10, scrollHeight: 1000, scrollTop: 300 };
+  assert.deepEqual(scrollAdjustment(prior, { ...prior, tailLength: 40, scrollHeight: 1100 }, false),
+    { top: null, newMessages: true });
+});

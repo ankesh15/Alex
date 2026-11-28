@@ -12,7 +12,7 @@ from app.api.main import app
 from app.api.v1.endpoints.chat import get_db
 from app.config import settings
 from app.core.db import Base
-from app.core.migrate import migrate_history as migrate_memory
+from app.core.migrate import migrate_phase1 as migrate_memory
 from app.models.conversation import Conversation, ConversationTurn
 from app.services.conversation_memory import ConversationMemory, ConversationConflict
 from app.services.rag_service import RAGService, INSUFFICIENT_CONTEXT_MESSAGE

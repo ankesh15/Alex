@@ -2,18 +2,20 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Upload, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import { uploadDocument } from '../services/api';
 
-export default function UploadDocument({ onUploadSuccess, chatId }) {
+export default function UploadDocument({ onUploadSettled, chatId, maxUploadSizeMb }) {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState(null); // 'success' | 'error' | null
   const [errorMessage, setErrorMessage] = useState('');
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef(null);
-  const successTimer = useRef(null);
-  useEffect(() => () => clearTimeout(successTimer.current), []);
+  useEffect(() => {
+    if (!['success', 'processing'].includes(uploadStatus)) return;
+    const timer = setTimeout(() => setUploadStatus(null), 4000);
+    return () => clearTimeout(timer);
+  }, [uploadStatus]);
 
   const handleFile = async (file) => {
     if (!file || isUploading) return;
-    clearTimeout(successTimer.current);
 
     // Check extension
     const ext = file.name.split('.').pop()?.toLowerCase();
@@ -24,9 +26,9 @@ export default function UploadDocument({ onUploadSuccess, chatId }) {
     }
 
     // Check size (20MB)
-    if (file.size > 20 * 1024 * 1024) {
+    if (maxUploadSizeMb && file.size > maxUploadSizeMb * 1024 * 1024) {
       setUploadStatus('error');
-      setErrorMessage('File exceeds the 20 MB size limit.');
+      setErrorMessage(`File exceeds the ${maxUploadSizeMb} MB size limit.`);
       return;
     }
 
@@ -36,23 +38,15 @@ export default function UploadDocument({ onUploadSuccess, chatId }) {
 
     try {
       const document = await uploadDocument(file, chatId);
-      if (document.status === 'FAILED') {
-        if (onUploadSuccess) onUploadSuccess();
-        throw new Error('This document could not be processed. Check the file and try again.');
-      }
-      setUploadStatus('success');
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      if (onUploadSuccess) onUploadSuccess();
-
-      // Clear success notification after 4 seconds
-      successTimer.current = setTimeout(() => {
-        setUploadStatus(null);
-      }, 4000);
+      if (document.status === 'FAILED') throw new Error('This file could not be indexed. Use Retry processing below.');
+      setUploadStatus(document.status === 'READY' ? 'success' : 'processing');
+      setErrorMessage(document.duplicate ? 'This file is already attached to the conversation.' : '');
     } catch (err) {
       setUploadStatus('error');
       setErrorMessage(err.message || 'Failed to upload document.');
     } finally {
       setIsUploading(false);
+      onUploadSettled?.();
     }
   };
 
@@ -79,7 +73,7 @@ export default function UploadDocument({ onUploadSuccess, chatId }) {
     <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-sm">
       <div className="mb-3">
         <h3 className="text-sm font-semibold text-slate-900">Upload Document</h3>
-        <p className="text-xs text-slate-500">Supports PDF, DOCX, and TXT files up to 20 MB.</p>
+        <p className="text-xs text-slate-500">PDF, DOCX, and TXT{maxUploadSizeMb ? ` · Up to ${maxUploadSizeMb} MB` : ''}</p>
       </div>
 
       <div
@@ -101,14 +95,12 @@ export default function UploadDocument({ onUploadSuccess, chatId }) {
         {isUploading ? (
           <span role="status" className="flex flex-col items-center gap-2 text-sky-700">
             <Loader2 className="w-7 h-7 animate-spin" aria-hidden="true" />
-            <span className="text-sm font-medium">Uploading and processing…</span>
-            <span className="text-xs text-slate-500">Your document will appear below when it is ready.</span>
+            <span className="text-sm font-medium">Uploading…</span>
           </span>
         ) : (
           <span className="flex flex-col items-center gap-2">
             <span className="w-11 h-11 rounded-xl bg-slate-100 flex items-center justify-center"><Upload className="w-5 h-5 text-slate-600" aria-hidden="true" /></span>
             <span className="text-sm font-medium text-slate-700"><span className="text-sky-700 underline underline-offset-2">Choose a file</span> or drag it here</span>
-            <span className="text-xs text-slate-500">PDF, DOCX, TXT · Up to 20 MB</span>
           </span>
         )}
         </button>
@@ -118,7 +110,11 @@ export default function UploadDocument({ onUploadSuccess, chatId }) {
           accept=".pdf,.docx,.txt"
           className="hidden"
           disabled={isUploading}
-          onChange={(e) => handleFile(e.target.files?.[0])}
+          onChange={event => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            handleFile(file);
+          }}
         />
 
       </div>
@@ -126,7 +122,7 @@ export default function UploadDocument({ onUploadSuccess, chatId }) {
       {uploadStatus === 'success' && (
         <div role="status" className="mt-3 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs flex items-center space-x-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>Document uploaded and indexed successfully! It is now searchable.</span>
+          <span>{errorMessage || 'Document is ready to use.'}</span>
         </div>
       )}
 
@@ -136,6 +132,7 @@ export default function UploadDocument({ onUploadSuccess, chatId }) {
           <span>{errorMessage}</span>
         </div>
       )}
+      {uploadStatus === 'processing' && <p role="status" className="mt-3 text-xs text-slate-600">{errorMessage || 'Document queued for indexing.'}</p>}
     </div>
   );
 }

@@ -15,6 +15,9 @@ export default function Chat({
   olderLoading = false,
   onLoadOlder,
   onRecover,
+  generationIssue,
+  onRetryGeneration,
+  onRegenerate,
 }) {
   const scrollRef = useRef(null);
   const contentRef = useRef(null);
@@ -34,7 +37,7 @@ export default function Chat({
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
-    const next = { first: messages[0]?.id, last: messages.at(-1)?.id,
+    const next = { first: messages[0]?.id, last: messages.at(-1)?.id, tailLength: messages.at(-1)?.content?.length,
       scrollHeight: element.scrollHeight, scrollTop: element.scrollTop };
     const adjustment = scrollAdjustment(previous.current, next, followLatest.current);
     if (adjustment.top !== null) element.scrollTop = adjustment.top;
@@ -145,9 +148,18 @@ export default function Chat({
       ) : (
         /* Conversation Stream */
         <div className="space-y-2 pb-6">
-          {messages.map((msg) => (
-            <ChatMessage key={msg.id} message={msg} onRecover={onRecover} recoveryDisabled={isLoading || historyLoading} />
+          {messages.map((msg, index) => (
+            <ChatMessage key={msg.id} message={msg}
+              onRegenerate={!isLoading && !generationIssue && index === messages.length - 1 && msg.turn_id && msg.role === 'assistant' ? onRegenerate : undefined} />
           ))}
+
+          {generationIssue && <div role={generationIssue.stopped ? 'status' : 'alert'} className="rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-700">
+            <p>{generationIssue.message}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {generationIssue.canRetry && <button type="button" onClick={onRetryGeneration} className="secondary-button">Retry answer</button>}
+              <button type="button" onClick={onRecover} className="secondary-button">Reload conversation</button>
+            </div>
+          </div>}
 
           {/* Assistant Thinking Loading Indicator */}
           {isLoading && (
@@ -159,7 +171,7 @@ export default function Chat({
                 <div className="text-sm font-semibold text-slate-900 mb-1">Alex</div>
                 <div className="flex items-center space-x-2 text-xs text-slate-500 py-1">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-600" />
-                  <span>Alex is thinking...</span>
+                  <span>{messages.at(-1)?.content ? 'Alex is writing…' : 'Alex is preparing an answer…'}</span>
                 </div>
               </div>
             </div>

@@ -39,7 +39,10 @@ body {
   .message-content p { @apply whitespace-pre-wrap; }
   .message-content h2 { @apply text-lg leading-7 font-semibold text-slate-900 mt-6; }
   .message-content h3 { @apply text-base font-semibold text-slate-900 mt-5; }
+  .message-content :is(h4, h5, h6) { @apply font-semibold text-slate-900; }
   .message-content ul { @apply list-disc pl-5 space-y-1; }
+  .message-content ul.contains-task-list { @apply list-none pl-2; }
+  .message-content .task-list-item input { @apply mr-2 accent-sky-700; }
   .message-content ol { @apply list-decimal pl-5 space-y-1; }
   .message-content strong { @apply font-semibold text-slate-900; }
   .message-content a { @apply text-sky-700 underline underline-offset-2 hover:text-sky-900; }
@@ -47,6 +50,11 @@ body {
   .message-content blockquote { @apply pl-4 border-l-2 border-sky-300 text-slate-600; }
   .code-block { @apply min-w-0 overflow-hidden border border-slate-200 rounded-xl bg-slate-50; }
   .code-block pre { @apply overflow-x-auto p-4 text-[13px] leading-6 text-slate-800; white-space: pre; overflow-wrap: normal; }
+  .code-block :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag) { @apply font-semibold text-violet-700; }
+  .code-block :is(.hljs-string, .hljs-regexp, .hljs-addition) { @apply text-emerald-800; }
+  .code-block :is(.hljs-number, .hljs-symbol, .hljs-meta, .hljs-deletion) { @apply text-amber-800; }
+  .code-block :is(.hljs-title, .hljs-name, .hljs-attr, .hljs-built_in) { @apply text-sky-800; }
+  .code-block :is(.hljs-comment, .hljs-quote) { @apply italic text-slate-600; }
   .message-content table { @apply w-full text-left text-sm border-collapse; }
   .message-content th { @apply font-semibold bg-slate-50; }
   .message-content th, .message-content td { @apply px-3 py-2 border border-slate-200; }
