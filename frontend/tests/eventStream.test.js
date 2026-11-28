@@ -49,3 +49,15 @@ test('chat posts a credentialed CSRF-bound request and forwards cancellation', a
   await signIn('test@example.test', 'dummy');
   assert.equal((await streamChat({ chat_id: 'chat-a' }, () => {}, abort.signal)).revision, 1);
 });
+
+test('research progress events remain separate from answer deltas and the committed receipt', async () => {
+  const progress = [];
+  const deltas = [];
+  const source = 'event: progress\ndata: {"stage":"verification","message":"Reviewing evidence","sources":2}\n\n'
+    + 'event: delta\ndata: {"text":"Report"}\n\n'
+    + 'event: done\ndata: {"revision":2,"messages":[]}\n\n';
+  const receipt = await readChatEvents(fragments(source), text => deltas.push(text), status => progress.push(status));
+  assert.deepEqual(deltas, ['Report']);
+  assert.deepEqual(progress, [{ stage: 'verification', message: 'Reviewing evidence', sources: 2 }]);
+  assert.equal(receipt.revision, 2);
+});

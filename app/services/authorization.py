@@ -5,11 +5,43 @@ from sqlalchemy.orm import Session, defer
 from sqlalchemy import or_, select
 from app.models.conversation import Conversation
 from app.models.document import Document
+from app.models.workspace import ResearchWorkspace, WorkspaceConversation
+
+
+def owned_workspace(db: Session, workspace_id: str, user_id: str, *, lock=False, include_deleted=False):
+    query = db.query(ResearchWorkspace).filter_by(id=workspace_id, user_id=user_id)
+    if not include_deleted:
+        query = query.filter(ResearchWorkspace.deleted_at.is_(None))
+    workspace = (query.with_for_update() if lock else query).first()
+    if workspace is None:
+        raise HTTPException(404, "Workspace not found.")
+    return workspace
+
+
+def workspace_chat_ids(workspace_id: str, user_id: str):
+    join_owner = ((ResearchWorkspace.id == WorkspaceConversation.workspace_id)
+                  & (ResearchWorkspace.user_id == WorkspaceConversation.user_id))
+    return (select(WorkspaceConversation.chat_id).join(ResearchWorkspace, join_owner)
+            .where(WorkspaceConversation.workspace_id == workspace_id,
+                   WorkspaceConversation.user_id == user_id, ResearchWorkspace.deleted_at.is_(None)))
+
+
+def conversation_workspace(db: Session, chat_id: str, user_id: str) -> str | None:
+    workspace = db.query(WorkspaceConversation.workspace_id).filter_by(chat_id=chat_id, user_id=user_id).scalar()
+    if workspace:
+        owned_workspace(db, workspace, user_id)
+    return workspace
 
 
 def documents_in_active_conversations(user_id: str):
     active_ids = select(Conversation.id).where(Conversation.user_id == user_id, Conversation.deleted_at.is_(None))
     return or_(Document.chat_id.is_(None), Document.chat_id.in_(active_ids))
+
+
+def personal_documents(user_id: str):
+    return ~select(WorkspaceConversation.chat_id).where(
+        WorkspaceConversation.chat_id == Document.chat_id, WorkspaceConversation.user_id == user_id,
+    ).exists()
 
 
 def owned_conversation(db: Session, chat_id: str, user_id: str, *, create: bool = False,

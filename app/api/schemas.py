@@ -131,15 +131,16 @@ class ChatStreamRequest(BaseModel):
     request_id: UUID
     expected_revision: int = Field(ge=0, le=2147483646)
     question: str | None = Field(default=None, max_length=12000)
-    scope: Literal["general", "all", "document"] | None = None
+    scope: Literal["general", "all", "document", "deep"] | None = None
     document_id: str | None = Field(default=None, min_length=1, max_length=36)
+    include_web: bool | None = None
     regenerate_turn_id: UUID | None = None
     retrieval_filters: RetrievalFilters | None = None
 
     @model_validator(mode="after")
     def validate_operation(self):
         if self.regenerate_turn_id is not None:
-            inputs = (self.question, self.scope, self.document_id, self.retrieval_filters)
+            inputs = (self.question, self.scope, self.document_id, self.retrieval_filters, self.include_web)
             if any(value is not None for value in inputs):
                 raise ValueError("Regeneration uses the stored question and scope.")
         else:
@@ -149,6 +150,10 @@ class ChatStreamRequest(BaseModel):
                 raise ValueError("Select a document only for document scope.")
             if self.scope == "general" and self.retrieval_filters is not None:
                 raise ValueError("Retrieval filters require document chat.")
+            if self.include_web is not None and self.scope != "deep":
+                raise ValueError("Web search requires deep research.")
+            if self.scope == "deep" and len(self.question) > 3500:
+                raise ValueError("A research objective must be 3500 characters or fewer.")
             self.question = self.question.strip()
         return self
 
@@ -163,13 +168,17 @@ class ConversationCreate(BaseModel):
         if value is None:
             return value
         title = " ".join(value.split())
-        if not title:
-            raise ValueError("Conversation title cannot be empty.")
+        if not title or "\x00" in title:
+            raise ValueError("Provide a nonempty title without NUL characters.")
         return title
 
 
 class ConversationRename(ConversationCreate):
     title: str = Field(min_length=1, max_length=120)
+
+
+class WorkspaceConversationCreate(ConversationCreate):
+    workspace_id: UUID | None = None
 
 
 class ConversationResponse(BaseModel):

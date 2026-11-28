@@ -13,6 +13,7 @@ class RAGState(TypedDict):
     retrieval_question: str
     query_ambiguous: bool
     filters: RetrievalFilters | None
+    workspace_id: str | None
     rewrite_token_usage: Dict[str, int]
     document_id: Optional[str]
     chat_id: Optional[str]
@@ -54,10 +55,11 @@ def create_rag_graph(db: Session, llm=None, *, user_id: str, prepare_only: bool 
             db=db,
             question=state.get("retrieval_question", state["question"]),
             document_id=state.get("document_id"),
-            chat_id=state.get("chat_id"),
+            chat_id=None if state.get("workspace_id") and not state.get("document_id") else state.get("chat_id"),
             top_k=state.get("top_k"),
             threshold=state.get("threshold"),
             user_id=user_id, original_question=state["question"], filters=state.get("filters"),
+            **({"workspace_id": state["workspace_id"]} if state.get("workspace_id") else {}),
         )
         # Retrieval returns plain dictionaries; release its connection before Gemini.
         db.commit()

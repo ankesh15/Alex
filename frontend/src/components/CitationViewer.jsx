@@ -19,6 +19,7 @@ export default function CitationViewer({ citation, onClose }) {
   const [attempt, setAttempt] = useState(0);
   const isPdf = (citation.file_type === 'pdf' || (!citation.file_type && /\.pdf$/i.test(citation.filename)))
     && Number.isInteger(citation.page_number) && citation.page_number > 0;
+  const webUrl = citation.source_type === 'web' && /^https:\/\/[^\s]+$/i.test(citation.url) ? citation.url : null;
 
   useEffect(() => {
     const element = dialog.current;
@@ -72,6 +73,11 @@ export default function CitationViewer({ citation, onClose }) {
       {citation.quote && <blockquote className="mb-4 whitespace-pre-wrap break-words border-l-2 border-sky-300 pl-3 text-sm">
         {citation.quote}
       </blockquote>}
+      {webUrl && <div className="space-y-1 text-sm">
+        <a href={webUrl} target="_blank" rel="noopener noreferrer" className="break-all text-sky-800 underline">Open public source</a>
+        <p className="break-all text-xs text-slate-600">{webUrl}</p>
+        {citation.retrieved_at && <p className="text-xs text-slate-600">Retrieved {citation.retrieved_at.slice(0, 10)}</p>}
+      </div>}
       {isPdf && <>
         <nav className="mb-3 flex items-center justify-center gap-3" aria-label="PDF page navigation">
           <button type="button" className="icon-button disabled:opacity-40" disabled={page <= 1}

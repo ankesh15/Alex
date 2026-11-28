@@ -34,14 +34,14 @@ test('header keeps only branding, navigation toggle, New Chat and authentication
   assert.doesNotMatch(html, /Ask Alex|Documents|Research — coming soon/);
 });
 
-test('expanded sidebar contains ordered destinations, disabled Research and owned history actions', () => {
+test('expanded sidebar contains ordered destinations, Research and owned history actions', () => {
   const html = render(Sidebar, { open: true, desktop: true, activeTab: 'documents', documentCount: 2, state });
   const ask = html.indexOf('aria-label="Ask Alex"');
   const documents = html.indexOf('aria-label="Documents"');
   const research = html.indexOf('aria-label="Research"');
   assert.ok(ask < documents && documents < research && research < html.indexOf('Conversations'));
   assert.match(html, /aria-label="Documents" aria-pressed="true"/);
-  assert.match(html, /disabled="" aria-label="Research"/);
+  assert.match(html, /aria-label="Research" aria-pressed="false"/);
   assert.match(html, /Rename Research notes/);
   assert.match(html, /Delete Research notes/);
   assert.match(html, /<time/);

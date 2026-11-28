@@ -21,8 +21,11 @@ generation, authentication, and history.
 
 | Capability | What you can do |
 | --- | --- |
-| Document research | Ask questions across a conversation's documents or focus on one file. |
-| Streaming chat | Read Gemini answers as they arrive, stop or retry generation, and regenerate the latest saved answer. |
+| Document research | Search a workspace's documents or focus on a specific file. |
+| Streaming chat | Read model answers as they arrive, stop or retry generation, and regenerate the latest saved answer. |
+| Deep Research | Plan a multi-step investigation, review gaps and conflicting evidence, and save a cited report. |
+| Research workspaces | Organize conversations, documents, notes, and reports. Export reports as Markdown or PDF. |
+| Public web research | Opt in to a configured search provider and inspect cited pages and retrieval dates. |
 | Conversation memory | Ask follow-up questions using bounded, scope-specific dialogue context. |
 | Persistent history | Create, rename, reopen, and delete conversations from a responsive sidebar. |
 | Source references | Open inline citations to see the evidence excerpt, section, and cited PDF page with highlights when available. |
@@ -156,7 +159,7 @@ python -m app.core.migrate
 uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-The migration command applies migrations 001–005. Run it before starting an upgraded
+The migration command applies migrations 001–005 and the additive workspace table migration. Run it before starting an upgraded
 installation. API startup rejects a partially migrated schema.
 
 ### 3. Start the frontend
@@ -474,6 +477,8 @@ version 0. Re-index them to populate structure, metadata, deterministic chunk ID
 PDF locations. Legacy vectors without a recorded model are assumed to use the deployment's
 existing embedding model. Changing the model at the same dimension requires re-indexing
 legacy documents. Changing the vector dimension requires a separate schema migration.
+Phase 3 creates three workspace tables without altering existing conversation or document
+rows. See the workspace migration and provider setup in the [Phase 3 guide](docs/phase3-research.md).
 
 Docker Compose is a development stack with bind mounts and a reload-enabled web
 service. If running its API container, configure `DATABASE_URL` to use the `postgres`
@@ -536,6 +541,7 @@ synchronization, and no published production-scale retrieval or answer-quality b
 
 - [Repository review and upgrade plan](docs/upgrade-plan.md)
 - [Conversation memory](docs/feature1-memory.md)
+- [Phase 3 research architecture, workspace migration, and provider setup](docs/phase3-research.md)
 - [Authentication and authorization](docs/feature4-authentication.md)
 - [Persistent history, migrations, and deletion behavior](docs/feature5-history.md)
 

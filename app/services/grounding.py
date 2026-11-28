@@ -36,6 +36,11 @@ def render_source(chunk, number):
 def citations_for(chunks):
     citations = []
     for index, chunk in enumerate(chunks, 1):
+        if chunk.get("source_type") == "web":
+            citations.append({"label": f"S{index}", "source_type": "web", "chunk_id": chunk["chunk_id"],
+                              "filename": chunk["filename"], "url": chunk["url"],
+                              "retrieved_at": chunk["retrieved_at"], "quote": chunk["content"][:1200]})
+            continue
         score = chunk.get("similarity_score")
         if score is None:
             distance = chunk.get("distance")

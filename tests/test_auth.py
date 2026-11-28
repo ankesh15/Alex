@@ -50,10 +50,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(EmbeddingService, "embed_texts", lambda texts: [vector for text in texts])
     llm = MagicMock()
     llm.invoke.return_value = AIMessage(content="Grounded test answer [S1]", usage_metadata={"input_tokens": 2, "output_tokens": 2, "total_tokens": 4})
-    with patch("app.core.llm.get_llm", return_value=llm):
+    monkeypatch.setattr("app.core.llm.get_llm", lambda *args, **kwargs: llm)
+    try:
         yield factory, llm
-    app.dependency_overrides.clear()
-    engine.dispose()
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
 
 
 def signup(email="alice@example.test"):

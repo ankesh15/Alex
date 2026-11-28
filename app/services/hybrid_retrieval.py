@@ -40,8 +40,9 @@ def matches_identifiers(chunk, identifiers):
                                   for identifier in identifiers)
 
 
-def hybrid_statement(db, question, original, document_id, chat_id, user_id, filters, threshold, vector):
-    authorized = candidate_query(db, user_id, document_id, chat_id, filters)
+def hybrid_statement(db, question, original, document_id, chat_id, user_id, filters, threshold, vector,
+                     workspace_id=None):
+    authorized = candidate_query(db, user_id, document_id, chat_id, filters, workspace_id)
     distance = DocumentChunk.embedding.cosine_distance(vector)
     exact, broad = lexical_query(question if original == question else f"{original} {question}")
     fts = chunk_search_vector()
@@ -62,9 +63,10 @@ def hybrid_statement(db, question, original, document_id, chat_id, user_id, filt
             .join(Document, Document.id == DocumentChunk.document_id).options(*evidence_columns()))
 
 
-def hybrid_search(db, question, original, document_id, chat_id, user_id, filters, threshold):
+def hybrid_search(db, question, original, document_id, chat_id, user_id, filters, threshold, workspace_id=None):
     vector = EmbeddingService.embed_text(question)
-    rows = hybrid_statement(db, question, original, document_id, chat_id, user_id, filters, threshold, vector).all()
+    rows = hybrid_statement(db, question, original, document_id, chat_id, user_id, filters, threshold,
+                            vector, workspace_id).all()
     vector_hits, text_hits = [], []
     for chunk, document, similarity_distance, lexical in rows:
         packed = pack_evidence(chunk, document, float(similarity_distance) if similarity_distance is not None else None)

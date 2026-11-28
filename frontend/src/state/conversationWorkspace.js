@@ -8,8 +8,8 @@ function requestUuid() {
 }
 
 // A client view of the API, never a second persistent message store.
-export function createConversationWorkspace({ api, userId, storage = null }) {
-  const storageKey = `alex.activeConversation.${userId}`;
+export function createConversationWorkspace({ api, userId, storage = null, workspaceId = null }) {
+  const storageKey = `alex.activeConversation.${userId}${workspaceId ? `.${workspaceId}` : ''}`;
   let epoch = 0;
   let listEpoch = 0;
   let documentsEpoch = 0;
@@ -24,7 +24,7 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
     throughTurn: null, olderLoading: false, isSending: false, isUploading: false,
     creating: false, mutationId: null, documentsLoading: false, documentsError: null, notice: null,
     busyIds: [], cleanupRetryId: null,
-    generationIssue: null, pendingScopeDocumentId: null, maxUploadSizeMb: null,
+    generationIssue: null, researchProgress: null, pendingScopeDocumentId: null, maxUploadSizeMb: null,
   };
   const patch = values => {
     if (!alive) return;
@@ -38,7 +38,7 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
   const reset = values => patch({ active: null, messages: [], documents: [], attachedFiles: [], scope: 'general',
     historyError: null, beforeTurn: null, throughTurn: null, olderLoading: false, documentsError: null,
     isSending: false, isUploading: false, documentsLoading: false, generationIssue: null,
-    pendingScopeDocumentId: null, ...values });
+    pendingScopeDocumentId: null, researchProgress: null, ...values });
   const unique = items => [...new Map(items.map(item => [item.id, item])).values()];
 
   async function runGeneration(operation, onAccepted) {
@@ -54,7 +54,7 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
       ? base.map(message => message.id === assistantId ? assistant : message)
       : [...base, { id: `pending-${requestId}:user`, role: 'user', content: payload.question, attachments, optimistic: true }, assistant];
     onAccepted?.();
-    patch({ messages, isSending: true, generationIssue: null, busyIds: [...busy.keys()], notice: null });
+    patch({ messages, isSending: true, generationIssue: null, researchProgress: null, busyIds: [...busy.keys()], notice: null });
 
     let answer = '';
     let scheduled = null;
@@ -78,7 +78,9 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
     };
 
     try {
-      const result = await api.streamChat(payload, onDelta, abort.signal);
+      const result = await api.streamChat(payload, onDelta, abort.signal, progress => {
+        if (current(token)) patch({ researchProgress: progress });
+      });
       cancelPublish();
       if (current(token)) {
         const received = new Set(result.messages.map(message => message.id));
@@ -172,6 +174,7 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
         const { page: docs, error: documentsError } = documentsResult;
         const useInitialDocuments = documentsToken === documentsEpoch;
         let scope = history.messages.at(-1)?.scope || conversation.last_scope || 'general';
+        if (scope === 'deep:web') scope = 'deep';
         let notice = null;
         if (scope.startsWith('document:')) {
           scope = scope.slice('document:'.length);
@@ -272,7 +275,7 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
           const awaited = byId.get(state.pendingScopeDocumentId);
           patch({ documents: page.documents, maxUploadSizeMb: page.max_upload_size_mb ?? state.maxUploadSizeMb,
             attachedFiles: state.attachedFiles.map(document => byId.get(document.id)).filter(Boolean),
-            ...(awaited?.status === 'READY' ? { scope: awaited.id, pendingScopeDocumentId: null,
+            ...(awaited?.status === 'READY' ? { scope: state.scope === 'deep' ? 'deep' : awaited.id, pendingScopeDocumentId: null,
               notice: `${awaited.filename} is ready to use.` } : {}) });
         }
       } catch (error) { if (!background && currentRead()) patch({ documentsError: error.message }); }
@@ -280,17 +283,19 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
     },
     async upload(file) {
       if (state.isUploading || state.historyLoading) return;
+      const keepDeepResearch = state.scope === 'deep';
       if (!state.active && !await controller.create()) return;
       const token = epoch;
       const id = state.active.id;
-      patch({ isUploading: true, documentsError: null });
+      patch({ isUploading: true, documentsError: null, ...(keepDeepResearch ? { scope: 'deep' } : {}) });
       try {
         const document = await api.uploadDocument(file, id);
         if (current(token)) {
           documentsEpoch += 1;
           const documents = unique([...state.documents, document]);
           patch({ documentsLoading: false });
-          if (document.status === 'READY') patch({ documents, attachedFiles: unique([...state.attachedFiles, document]), scope: document.id,
+          if (document.status === 'READY') patch({ documents, attachedFiles: unique([...state.attachedFiles, document]),
+            scope: state.scope === 'deep' ? 'deep' : document.id,
             notice: `${document.filename || 'Document'} is ready to use.` });
           else if (document.status === 'FAILED') patch({ documents, documentsError: 'This file could not be indexed. Retry it in Documents.' });
           else patch({ documents, attachedFiles: unique([...state.attachedFiles, document]),
@@ -303,17 +308,18 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
         else if (alive && state.active?.id === id) await controller.refreshDocuments(epoch);
       }
     },
-    async send(text, overrideScope = null, onAccepted, filters = null) {
+    async send(text, overrideScope = null, onAccepted, filters = null, includeWeb = false) {
       if (!text.trim() || state.historyLoading || state.isUploading || state.mutationId || busy.has(state.active?.id)) return;
-      if (!state.active && !await controller.create()) return;
       const scope = overrideScope || state.scope;
-      const documentId = scope === 'general' || scope === 'all' ? null : scope;
+      if (!state.active && !await controller.create()) return;
+      const documentId = ['general', 'all', 'deep'].includes(scope) ? null : scope;
       const attachments = state.attachedFiles.filter(document => document.status === 'READY' && scope !== 'general'
-        && (scope === 'all' || document.id === documentId));
+        && (scope === 'all' || scope === 'deep' || document.id === documentId));
       patch({ attachedFiles: state.attachedFiles.filter(document => !attachments.includes(document)), scope });
       await runGeneration({ attachments, payload: { chat_id: state.active.id, request_id: requestUuid(),
         expected_revision: state.active.revision ?? 0, question: text.trim(), scope: documentId ? 'document' : scope,
         ...(documentId ? { document_id: documentId } : {}),
+        ...(scope === 'deep' && includeWeb ? { include_web: true } : {}),
         ...(scope !== 'general' && filters ? { retrieval_filters: filters } : {}) } }, onAccepted);
     },
     stopGeneration() { busy.get(state.active?.id)?.abort(); },

@@ -1,5 +1,6 @@
 import os
 from typing import Optional, List, Literal
+from urllib.parse import urlsplit
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field, model_validator
 
@@ -12,6 +13,21 @@ class Settings(BaseSettings):
     # Google Gemini API Key & Model
     GOOGLE_API_KEY: str = Field(default_factory=lambda: os.getenv("GOOGLE_API_KEY", ""))
     GEMINI_MODEL: str = Field(default="gemini-2.5-flash")
+    LLM_PROVIDER: Literal["gemini", "compatible"] = "gemini"
+    COMPATIBLE_LLM_URL: str = "http://localhost:11434/v1"
+    COMPATIBLE_LLM_MODEL: str = ""
+    COMPATIBLE_LLM_KEY: str = ""
+    COMPATIBLE_LLM_STREAMING: bool = True
+    COMPATIBLE_LLM_STREAM_USAGE: bool = True
+    COMPATIBLE_LLM_TOKEN_LIMIT_FIELD: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+
+    WEB_SEARCH_PROVIDER: Literal["disabled", "brave"] = "disabled"
+    BRAVE_SEARCH_API_KEY: str = ""
+    RESEARCH_TIMEOUT_SECONDS: int = Field(default=100, ge=15, le=600)
+    RESEARCH_MAX_ITERATIONS: int = Field(default=2, ge=1, le=4)
+    RESEARCH_MAX_TOOL_CALLS: int = Field(default=10, ge=1, le=24)
+    RESEARCH_TOKEN_BUDGET: int = Field(default=12000, ge=4000, le=64000)
+    RESEARCH_OUTPUT_TOKENS: int = Field(default=1800, ge=512, le=6000)
 
     # Database Config
     DATABASE_URL: str = Field(default="postgresql://postgres:postgrespassword@postgres:5432/alex_db")
@@ -58,6 +74,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_auth_security(self):
+        if self.LLM_PROVIDER == "compatible":
+            endpoint = urlsplit(self.COMPATIBLE_LLM_URL)
+            if (endpoint.scheme not in {"https", "http"} or not endpoint.hostname
+                    or endpoint.username is not None or endpoint.query or endpoint.fragment
+                    or not self.COMPATIBLE_LLM_MODEL.strip()):
+                raise ValueError("A compatible model requires a model name and an HTTP(S) API base URL.")
+            if self.COMPATIBLE_LLM_KEY and endpoint.scheme != "https":
+                raise ValueError("A configured model API key requires HTTPS.")
+        if self.RESEARCH_OUTPUT_TOKENS >= self.RESEARCH_TOKEN_BUDGET // 2:
+            raise ValueError("Research output limit must be smaller than half the research token budget.")
         if self.CHUNK_OVERLAP >= self.CHUNK_SIZE:
             raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
         if "*" in self.cors_origins:
@@ -75,7 +101,8 @@ class Settings(BaseSettings):
                 origins.append(clean_url)
         return origins
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=True, extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=True,
+                                      extra="ignore", hide_input_in_errors=True)
 
 
 settings = Settings()

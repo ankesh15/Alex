@@ -143,6 +143,15 @@ def migrate_phase2(db_engine: Engine = engine) -> None:
                     connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
 
+def migrate_phase3(db_engine: Engine = engine) -> None:
+    from app.models.workspace import ResearchWorkspace, WorkspaceConversation, WorkspaceNote
+
+    migrate_phase2(db_engine)
+    with _migration_connection(db_engine) as connection:
+        for model in (ResearchWorkspace, WorkspaceConversation, WorkspaceNote):
+            model.__table__.create(connection, checkfirst=True)
+
+
 if __name__ == "__main__":
-    migrate_phase2()
+    migrate_phase3()
     print("ALEX database migrations applied successfully.")

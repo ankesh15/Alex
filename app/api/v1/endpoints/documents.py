@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, defer
 from app.config import settings
 from app.api.dependencies import get_db
 from app.core.auth import AuthContext, get_current_user
-from app.services.authorization import owned_conversation, owned_document, documents_in_active_conversations
+from app.services.authorization import owned_conversation, owned_document, documents_in_active_conversations, personal_documents
 from app.services.document_processor import DocumentProcessor, PdfPreviewBusy
 from app.services.document_storage import (
     cleanup_document_files, inspect_upload, safe_file_path, stage_document_deletion,
@@ -166,6 +166,8 @@ def list_documents(
         if existing is not None:
             owned_conversation(db, chat_id, user.user_id)
         query = query.filter(Document.chat_id == chat_id)
+    else:
+        query = query.filter(personal_documents(user.user_id))
     documents = query.options(defer(Document.extracted_text)).order_by(Document.created_at.desc()).all()
     return DocumentListResponse(
         documents=documents,

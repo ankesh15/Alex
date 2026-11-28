@@ -10,7 +10,7 @@ function parseErrorMessage(data, fallback) {
   return data?.message || fallback;
 }
 export function clearAuthSession() { csrfToken = null; sessionGeneration += 1; }
-async function request(path, { method = 'GET', body, protectedRequest = true, bindSession = true, signal, stream, image } = {}) {
+async function request(path, { method = 'GET', body, protectedRequest = true, bindSession = true, signal, stream, image, download } = {}) {
   const generation = sessionGeneration;
   const headers = {};
   if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
@@ -39,6 +39,7 @@ async function request(path, { method = 'GET', body, protectedRequest = true, bi
       if (!res.headers.get('content-type')?.startsWith('image/png')) throw new Error('Alex did not return a PDF page.');
       return res.blob();
     }
+    if (download) return res.blob();
     return res.status === 204 ? null : await res.json();
   } catch (err) {
     if (err.name === 'TypeError') throw new Error('Alex backend is currently unreachable. Please verify the server is running.');
@@ -82,17 +83,20 @@ export function askAlex(question, documentId = null, topK = 5, chatId = null) {
 export function askAlexGeneral(question, chatId = null) {
   return request('/chat/general', { method: 'POST', body: { question: question.trim(), chat_id: chatId || null } });
 }
-export async function streamChat(body, onDelta, signal) {
+export async function streamChat(body, onDelta, signal, onProgress) {
   const stream = await request('/chat/stream', { method: 'POST', body, signal, stream: true });
-  return readChatEvents(stream, onDelta);
+  return readChatEvents(stream, onDelta, onProgress);
 }
 
-export function createConversation(title = null) {
-  return request('/conversations', { method: 'POST', body: title === null ? {} : { title } });
+export function createConversation(title = null, workspaceId = null) {
+  return request('/conversations', { method: 'POST', body: {
+    ...(title === null ? {} : { title }), ...(workspaceId ? { workspace_id: workspaceId } : {}),
+  } });
 }
-export function listConversations(cursor = null, limit = 25) {
+export function listConversations(cursor = null, limit = 25, workspaceId = null) {
   const query = new URLSearchParams({ limit: String(limit) });
   if (cursor) query.set('cursor', cursor);
+  if (workspaceId) query.set('workspace_id', workspaceId);
   return request(`/conversations?${query}`);
 }
 export function fetchConversation(id) {
@@ -110,3 +114,25 @@ export function renameConversation(id, title) {
 export function deleteConversation(id) {
   return request(`/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
+
+const workspacePath = id => `/workspaces/${encodeURIComponent(id)}`;
+export const listWorkspaces = signal => request('/workspaces', { signal });
+export const listWorkspaceCleanup = signal => request('/workspaces/cleanup', { signal });
+export const createWorkspace = title => request('/workspaces', { method: 'POST', body: { title } });
+export const renameWorkspace = (id, title) => request(workspacePath(id), { method: 'PATCH', body: { title } });
+export const deleteWorkspace = id => request(workspacePath(id), { method: 'DELETE' });
+export const listWorkspaceItems = (id, resource, signal) => request(`${workspacePath(id)}/${resource}`, { signal });
+export function listWorkspaceReports(id, limit, before, signal) {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (before) query.set('before', before);
+  return request(`${workspacePath(id)}/reports?${query}`, { signal });
+}
+export const saveWorkspaceNote = (id, note, noteId) => request(
+  `${workspacePath(id)}/notes${noteId ? `/${encodeURIComponent(noteId)}` : ''}`,
+  { method: noteId ? 'PATCH' : 'POST', body: note },
+);
+export const deleteWorkspaceNote = (id, noteId) => request(`${workspacePath(id)}/notes/${encodeURIComponent(noteId)}`, { method: 'DELETE' });
+export const downloadWorkspaceReport = (id, report, format) => request(
+  `${workspacePath(id)}/reports/${encodeURIComponent(report)}?format=${encodeURIComponent(format)}`,
+  { download: true },
+);

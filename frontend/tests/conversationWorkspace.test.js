@@ -350,3 +350,18 @@ test('regenerate keeps the original question and replaces the latest answer', as
   await controller.regenerate();
   assert.deepEqual(controller.getState().messages.map(message => message.content), ['Original question', 'New answer']);
 });
+
+test('a new workspace chat keeps Deep Research mode and explicitly selected web access', async () => {
+  const received = [];
+  const { controller } = harness({ async streamChat(payload, onDelta, signal, progress) {
+    received.push(payload);
+    progress({ stage: 'planning', message: 'Preparing plan', sources: 0 });
+    return { revision: 1, messages: [{ id: 'report', role: 'assistant', content: 'Report' }] };
+  } });
+  controller.setScope('deep');
+  await controller.send('Compare the guides', null, undefined, null, true);
+  assert.equal(received[0].scope, 'deep');
+  assert.equal(received[0].include_web, true);
+  assert.equal(received[0].document_id, undefined);
+  assert.equal(controller.getState().researchProgress.stage, 'planning');
+});

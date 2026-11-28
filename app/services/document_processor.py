@@ -1,6 +1,7 @@
 import math
 import os
 import re
+from io import BytesIO
 from statistics import median
 from threading import Lock
 from typing import Any
@@ -9,6 +10,7 @@ import docx
 import pymupdf
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from markdown_it import MarkdownIt
 
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 SETEXT = re.compile(r"^\s{0,3}(=+|-{2,})\s*$")
@@ -168,6 +170,33 @@ class DocumentProcessor:
                     raise ValueError("Invalid page dimensions.")
                 scale = min(2.0, 1600 / largest)
                 return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False, annots=False).tobytes("png")
+        finally:
+            _pdf_lock.release()
+
+    @staticmethod
+    def render_report(markdown: str) -> bytes:
+        html = MarkdownIt("commonmark", {"html": False}).enable("table").disable(["image", "link"]).render(markdown)
+        if not _pdf_lock.acquire(blocking=False):
+            raise PdfPreviewBusy
+        try:
+            page = pymupdf.paper_rect("a4")
+            inner = page + (45, 45, -45, -45)
+            with BytesIO() as output:
+                writer = pymupdf.DocumentWriter(output)
+                try:
+                    story = pymupdf.Story(html, user_css="body { font-family: sans-serif; font-size: 11pt; }")
+                    for _ in range(30):
+                        device = writer.begin_page(page)
+                        more, _ = story.place(inner)
+                        story.draw(device)
+                        writer.end_page()
+                        if not more:
+                            break
+                    else:
+                        raise ValueError("The report exceeds the PDF export page limit.")
+                finally:
+                    writer.close()
+                return output.getvalue()
         finally:
             _pdf_lock.release()
 

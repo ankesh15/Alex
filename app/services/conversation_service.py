@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from app.models.conversation import Conversation, ConversationTurn
 from app.models.document import Document
 from app.models.audit_log import AgentAuditLog
-from app.services.authorization import owned_conversation
+from app.models.workspace import WorkspaceConversation
+from app.services.authorization import owned_conversation, owned_workspace, workspace_chat_ids
 from app.services.document_storage import cleanup_document_files, stage_document_deletion
 
 
@@ -43,21 +44,31 @@ def decode_cursor(cursor: str) -> tuple[datetime, str]:
 
 class ConversationService:
     @staticmethod
-    def create(db: Session, user_id: str, title: str | None = None) -> dict:
+    def create(db: Session, user_id: str, title: str | None = None, workspace_id: str | None = None) -> dict:
         if not user_id:
             raise HTTPException(status_code=401, detail="Authentication required.")
         conversation = Conversation(id=str(uuid.uuid4()), user_id=user_id,
                                     title=title or "New chat", title_is_custom=title is not None)
         db.add(conversation)
+        if workspace_id:
+            owned_workspace(db, workspace_id, user_id, lock=True)
+            db.flush()
+            db.add(WorkspaceConversation(chat_id=conversation.id, user_id=user_id, workspace_id=workspace_id))
         db.commit()
         db.refresh(conversation)
         return summary(conversation)
 
     @staticmethod
-    def list(db: Session, user_id: str, limit: int, cursor: str | None) -> dict:
+    def list(db: Session, user_id: str, limit: int, cursor: str | None, workspace_id: str | None = None) -> dict:
         if not user_id:
             raise HTTPException(status_code=401, detail="Authentication required.")
         query = db.query(Conversation).filter(Conversation.user_id == user_id, Conversation.deleted_at.is_(None))
+        if workspace_id:
+            owned_workspace(db, workspace_id, user_id)
+            query = query.filter(Conversation.id.in_(workspace_chat_ids(workspace_id, user_id)))
+        else:
+            query = query.filter(~db.query(WorkspaceConversation).filter(
+                WorkspaceConversation.chat_id == Conversation.id).exists())
         if cursor:
             updated, identifier = decode_cursor(cursor)
             query = query.filter(or_(Conversation.updated_at < updated,
@@ -119,7 +130,7 @@ class ConversationService:
         return {**history, "messages": messages}
 
     @staticmethod
-    def delete(db: Session, user_id: str, chat_id: str) -> dict:
+    def stage_deletion(db: Session, user_id: str, chat_id: str) -> None:
         conversation = owned_conversation(db, chat_id, user_id, include_deleted=True, lock=True)
         if conversation.deleted_at is None:
             now = datetime.now(timezone.utc)
@@ -134,7 +145,11 @@ class ConversationService:
             documents = (db.query(Document).filter_by(chat_id=chat_id, user_id=user_id)
                          .order_by(Document.id).with_for_update().all())
             stage_document_deletion(db, documents)
-            db.commit()
+
+    @classmethod
+    def delete(cls, db: Session, user_id: str, chat_id: str) -> dict:
+        cls.stage_deletion(db, user_id, chat_id)
+        db.commit()
         # Storage is not transactional. Keep DELETING metadata for retry on disk failure.
         pending = cleanup_document_files(db, db.query(Document).filter_by(chat_id=chat_id, user_id=user_id))
         return {"id": chat_id, "status": "deleted", "cleanup_pending": pending}

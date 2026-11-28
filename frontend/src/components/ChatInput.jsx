@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useId } from 'react';
-import { ArrowUp, Loader2, Globe, Library, FileText, ChevronDown, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, Loader2, Globe, Library, FileText, ChevronDown, Plus, Square, Telescope, X } from 'lucide-react';
 
 export default function ChatInput({
   onSendMessage,
@@ -11,6 +11,7 @@ export default function ChatInput({
   documents = [],
   selectedScope,
   onScopeChange,
+  deepAvailable = false,
   onAttachFile,
   attachedFiles = [],
   onRemoveAttachment,
@@ -25,6 +26,12 @@ export default function ChatInput({
   const [filename, setFilename] = useState('');
   const [section, setSection] = useState('');
   const [fileType, setFileType] = useState('');
+  const [includeWeb, setIncludeWeb] = useState(false);
+  const objectiveTooLong = selectedScope === 'deep' && text.trim().length > 3500;
+
+  useEffect(() => {
+    if (selectedScope !== 'deep') setIncludeWeb(false);
+  }, [selectedScope]);
 
   const readyDocs = documents.filter((d) => d.status === 'READY');
 
@@ -63,13 +70,14 @@ export default function ChatInput({
 
   const handleSubmit = (e) => {
     if (e) e.preventDefault();
-    if (!text.trim() || isLoading || isUploadingAttachment || sendDisabled) return;
+    if (!text.trim() || objectiveTooLong || isLoading || isUploadingAttachment || sendDisabled) return;
     const filters = selectedScope === 'general' ? {} : {
       ...(filename.trim() ? { filename: filename.trim() } : {}),
       ...(section.trim() ? { section: section.trim() } : {}),
       ...(fileType ? { file_types: [fileType] } : {}),
     };
-    onSendMessage(text.trim(), Object.keys(filters).length ? filters : null);
+    onSendMessage(text.trim(), Object.keys(filters).length ? filters : null, selectedScope === 'deep' && includeWeb);
+    setIncludeWeb(false);
   };
 
   const handleKeyDown = (e) => {
@@ -100,8 +108,9 @@ export default function ChatInput({
 
   // Determine active scope label and icon
   const getActiveScopeLabel = () => {
-    if (selectedScope === 'general') return { icon: Globe, label: 'General' };
-    if (selectedScope === 'all') return { icon: Library, label: 'All Documents' };
+    if (selectedScope === 'general') return { icon: Globe, label: 'General Chat' };
+    if (selectedScope === 'all') return { icon: Library, label: 'Document Research' };
+    if (selectedScope === 'deep') return { icon: Telescope, label: 'Deep Research' };
     const doc = readyDocs.find((d) => d.id === selectedScope);
     if (doc) return { icon: FileText, label: doc.filename };
     return { icon: FileText, label: 'Selected document' };
@@ -111,6 +120,7 @@ export default function ChatInput({
   const ScopeIcon = activeScopeInfo.icon;
 
   const getPlaceholder = () => {
+    if (selectedScope === 'deep') return 'Describe your research objective…';
     if (attachedFiles.length > 0) {
       return `Ask a question about ${attachedFiles.map((f) => f.filename).join(', ')}...`;
     }
@@ -137,6 +147,12 @@ export default function ChatInput({
         onChange={handleFileSelected}
       />
 
+      {selectedScope === 'deep' && <label className="mb-2 flex items-start gap-2 text-xs text-slate-700">
+        <input type="checkbox" checked={includeWeb} onChange={event => setIncludeWeb(event.target.checked)}
+          disabled={isLoading} className="mt-0.5" />
+        <span>Include public web sources<span className="block text-slate-500">Search queries derived from your objective may be sent to the configured search provider.</span></span>
+      </label>}
+      {objectiveTooLong && <p role="alert" className="mb-2 text-xs text-red-700">Use 3500 characters or fewer for a research objective.</p>}
       {selectedScope !== 'general' && selectedScope && <details className="mb-2 text-xs text-slate-600">
         <summary className="w-fit cursor-pointer font-medium">
           Retrieval filters{(filename || section || fileType) && ' · Active'}
@@ -222,7 +238,7 @@ export default function ChatInput({
             onKeyDown={handleKeyDown}
             placeholder={getPlaceholder()}
             aria-label="Message Alex"
-            maxLength={12000}
+            maxLength={selectedScope === 'deep' ? 3500 : 12000}
             rows={1}
             disabled={isLoading}
             className="w-full text-sm text-slate-900 placeholder:text-slate-500 bg-transparent resize-none focus:outline-none max-h-44 leading-relaxed pr-2 pl-1 py-2"
@@ -273,8 +289,8 @@ export default function ChatInput({
                 >
                   <Globe className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
                   <div>
-                    <div className="font-medium">General</div>
-                    <div className="text-xs text-slate-500">Gemini chat • No documents / no citations</div>
+                    <div className="font-medium">General Chat</div>
+                    <div className="text-xs text-slate-500">Conversation without document retrieval</div>
                   </div>
                 </button>
 
@@ -292,9 +308,17 @@ export default function ChatInput({
                 >
                   <Library className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
                   <div>
-                    <div className="font-medium">All Chat Documents ({readyDocs.length})</div>
-                    <div className="text-xs text-slate-500">RAG search across current chat's files</div>
+                    <div className="font-medium">Document Research</div>
+                    <div className="text-xs text-slate-500">{deepAvailable ? 'Search workspace documents' : `Search this chat’s ready documents (${readyDocs.length})`}</div>
                   </div>
+                </button>
+
+                <button type="button" aria-pressed={selectedScope === 'deep'} disabled={!deepAvailable}
+                  className="w-full text-left px-3 py-2 flex items-start gap-2 hover:bg-slate-50 disabled:opacity-60"
+                  onClick={() => { onScopeChange('deep'); setDropdownOpen(false); }}>
+                  <Telescope className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
+                  <span><span className="block font-medium">Deep Research</span>
+                    <span className="block text-xs text-slate-500">{deepAvailable ? 'Plan research and save a cited report' : 'Select a research workspace first'}</span></span>
                 </button>
 
                 {/* Specific Ready Documents */}
@@ -334,7 +358,7 @@ export default function ChatInput({
             </button> : <button
               type="button"
               onClick={handleSubmit}
-              disabled={isLoading || !text.trim() || isUploadingAttachment || sendDisabled}
+              disabled={isLoading || !text.trim() || objectiveTooLong || isUploadingAttachment || sendDisabled}
               className="w-10 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 text-white disabled:text-slate-500 flex items-center justify-center transition-colors shadow-sm disabled:cursor-not-allowed"
               title="Send message (Enter)"
               aria-label="Send message"

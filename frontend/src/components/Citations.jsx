@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileText } from 'lucide-react';
+import { FileText, Globe } from 'lucide-react';
 
 export default function Citations({ citations, onSelect }) {
   if (!citations || citations.length === 0) {
@@ -14,6 +14,7 @@ export default function Citations({ citations, onSelect }) {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {citations.map((cite, index) => {
+          const Icon = cite.source_type === 'web' ? Globe : FileText;
           const matchPercent = Number.isFinite(cite.relevance_score) ? Math.round(Math.max(0, Math.min(1, cite.relevance_score)) * 100) : null;
           return (
             <button
@@ -21,13 +22,13 @@ export default function Citations({ citations, onSelect }) {
               key={cite.chunk_id || `${cite.filename}-${index}`}
               className="inline-flex items-center space-x-2 bg-slate-50 hover:bg-sky-50 border border-slate-200 rounded-lg px-3 py-2.5 text-left min-w-0"
             >
-              <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <Icon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-medium text-slate-800 truncate" title={cite.filename}>
                   {cite.label && `${cite.label} · `}{cite.filename}
                 </div>
                 <div className="text-xs text-slate-500">
-                  {cite.page_number ? `Page ${cite.page_number}` : 'Document reference'}
+                  {cite.source_type === 'web' ? 'Public web source' : cite.page_number ? `Page ${cite.page_number}` : 'Document reference'}
                   {matchPercent > 0 && ` • ${matchPercent}% similarity`}
                 </div>
                 {cite.section && <div className="text-xs text-slate-500 truncate" title={cite.section}>{cite.section}</div>}

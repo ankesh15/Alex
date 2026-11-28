@@ -7,13 +7,13 @@ from sqlalchemy.orm import Session, load_only
 from app.config import settings
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
-from app.services.authorization import documents_in_active_conversations
+from app.services.authorization import documents_in_active_conversations, personal_documents, workspace_chat_ids
 from app.services.embedding_service import EmbeddingService
 from app.services.retrieval_types import RetrievalFilters
 
 
 def candidate_query(db: Session, user_id: str, document_id: str | None, chat_id: str | None,
-                    filters: RetrievalFilters | None):
+                    filters: RetrievalFilters | None, workspace_id: str | None = None):
     """One ownership predicate shared by both retrieval arms."""
     if not user_id:
         raise HTTPException(401, "Authentication required.")
@@ -22,6 +22,10 @@ def candidate_query(db: Session, user_id: str, document_id: str | None, chat_id:
                      documents_in_active_conversations(user_id)))
     if chat_id:
         query = query.filter(Document.chat_id == chat_id)
+    if workspace_id:
+        query = query.filter(Document.chat_id.in_(workspace_chat_ids(workspace_id, user_id)))
+    elif not chat_id and not document_id:
+        query = query.filter(personal_documents(user_id))
     if document_id:
         query = query.filter(Document.id == document_id)
     if filters:
@@ -73,8 +77,9 @@ def _cosine_distance_python(left, right) -> float:
 class VectorStoreService:
     @classmethod
     def search(cls, db: Session, query: str, document_id: str | None = None, chat_id: str | None = None,
-               top_k: int | None = None, *, user_id: str, filters: RetrievalFilters | None = None) -> list[dict]:
-        authorized = vector_candidates(candidate_query(db, user_id, document_id, chat_id, filters))
+               top_k: int | None = None, *, user_id: str, filters: RetrievalFilters | None = None,
+               workspace_id: str | None = None) -> list[dict]:
+        authorized = vector_candidates(candidate_query(db, user_id, document_id, chat_id, filters, workspace_id))
         if not query.strip():
             return []
         limit = settings.RAG_TOP_K if top_k is None else top_k

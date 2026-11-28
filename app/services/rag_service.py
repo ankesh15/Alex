@@ -9,6 +9,7 @@ from app.core import llm as llm_core
 from app.models.audit_log import AgentAuditLog
 from app.services.vector_store import VectorStoreService
 from app.services.conversation_memory import ConversationMemory
+from app.services.authorization import conversation_workspace
 from app.services.context_selection import select_context
 from app.services.grounding import INSUFFICIENT_CONTEXT_MESSAGE, citations_for, render_source
 from app.services.hybrid_retrieval import IDENTIFIER, hybrid_search, matches_identifiers
@@ -42,7 +43,8 @@ class RAGService:
         chat_id: Optional[str] = None,
         top_k: Optional[int] = None,
         threshold: Optional[float] = None,
-        *, user_id: str, original_question: str | None = None, filters: RetrievalFilters | None = None
+        *, user_id: str, original_question: str | None = None, filters: RetrievalFilters | None = None,
+        workspace_id: str | None = None,
     ) -> List[Dict[str, Any]]:
         if not question or not question.strip():
             return []
@@ -50,11 +52,12 @@ class RAGService:
         threshold = settings.RAG_SIMILARITY_THRESHOLD if threshold is None else threshold
         original = original_question or question
         if settings.RAG_RETRIEVAL_MODE == "hybrid" and db.get_bind().dialect.name == "postgresql":
-            candidates = hybrid_search(db, question, original, document_id, chat_id, user_id, filters, threshold)
+            candidates = hybrid_search(db, question, original, document_id, chat_id, user_id, filters, threshold,
+                                       workspace_id)
         else:
             candidates = VectorStoreService.search(
                 db, question, document_id, chat_id, max(limit, settings.RAG_VECTOR_CANDIDATES),
-                user_id=user_id, filters=filters,
+                user_id=user_id, filters=filters, **({"workspace_id": workspace_id} if workspace_id else {}),
             )
             candidates = [hit for hit in candidates if hit["distance"] <= threshold]
         identifiers = {match.group().casefold() for match in IDENTIFIER.finditer(original)}
@@ -191,6 +194,9 @@ class RAGService:
 
         history = snapshot.messages if snapshot else []
         initial = cls.initial_state(question, document_id, chat_id, top_k, threshold, history, filters)
+        if chat_id and not document_id:
+            initial["workspace_id"] = conversation_workspace(db, chat_id, user_id)
+            db.commit()
         final_state = rag_graph.invoke(initial)
 
         if snapshot:

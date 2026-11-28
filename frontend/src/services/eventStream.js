@@ -1,4 +1,4 @@
-export async function readChatEvents(body, onDelta) {
+export async function readChatEvents(body, onDelta, onProgress) {
   if (!body) throw new Error('The server did not return a response stream.');
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -17,9 +17,10 @@ export async function readChatEvents(body, onDelta) {
         if (line.startsWith('event:')) event = line.slice(6).trim();
         else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
         else if (!line) {
-          if (data.length && (event === 'delta' || event === 'done' || event === 'error')) {
+          if (data.length && ['delta', 'done', 'error', 'progress'].includes(event)) {
             const payload = JSON.parse(data.join('\n'));
             if (event === 'delta' && typeof payload.text === 'string') onDelta(payload.text);
+            if (event === 'progress' && typeof payload.message === 'string') onProgress?.(payload);
             if (event === 'done' && Array.isArray(payload.messages) && Number.isInteger(payload.revision)) return payload;
             if (event === 'error') throw Object.assign(new Error(payload.message), { retryable: payload.retryable });
           }
