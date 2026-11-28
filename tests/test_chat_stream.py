@@ -10,6 +10,7 @@ from app.api.main import app
 from app.config import settings
 from app.core.auth import COOKIE_NAME
 from app.models.conversation import ConversationTurn
+from app.services.grounding import CLARIFICATION_MESSAGE
 from test_auth import env, signup, upload
 
 pytestmark = pytest.mark.real_auth
@@ -43,7 +44,7 @@ class Model:
 
     async def ainvoke(self, prompt):
         self.rewrites.append(prompt)
-        return AIMessage(content="Rewritten research query", usage_metadata={"input_tokens": 2, "output_tokens": 2,
+        return AIMessage(content='{"status":"rewritten","query":"Rewritten research query"}', usage_metadata={"input_tokens": 2, "output_tokens": 2,
                                                                              "total_tokens": 4})
 
     async def astream(self, prompt):
@@ -150,15 +151,32 @@ def test_document_stream_reuses_rag_retrieval_and_returns_citations(env, monkeyp
     client, _ = signup()
     chat_id = conversation(client)
     document_id = upload(client, chat_id)
-    model = Model(parts=("Grounded answer",))
+    model = Model(parts=("Grounded answer [S", "99] with [S", "1]."))
     monkeypatch.setattr("app.core.llm.get_llm", lambda **_: model)
-    result = client.post(PATH, json=payload(chat_id, scope="document", document_id=document_id))
+    result = client.post(PATH, json=payload(chat_id, question="What does the private document say?",
+                                            scope="document", document_id=document_id))
     frames = events(result.text)
     assert frames[-1][0] == "done", result.text
+    assert "[S99]" not in result.text
     assert frames[-1][1]["messages"][1]["citations"][0]["document_id"] == document_id
     followup = client.post(PATH, json=payload(chat_id, 1, scope="document", document_id=document_id))
     assert events(followup.text)[-1][1]["messages"][1]["tokenUsage"]["total_tokens"] == 11
     assert len(model.rewrites) == 1
+
+
+def test_ambiguous_research_preserves_the_question_for_clarification(env, monkeypatch):
+    client, _ = signup()
+    chat_id = conversation(client)
+    upload(client, chat_id)
+    model = Model(parts=("Grounded answer [S1].",))
+    monkeypatch.setattr("app.core.llm.get_llm", lambda **_: model)
+    first = client.post(PATH, json=payload(chat_id, scope="all"))
+    assert events(first.text)[-1][1]["messages"][1]["content"] == CLARIFICATION_MESSAGE
+    assert not model.prompts and not model.rewrites
+    followup = client.post(PATH, json=payload(chat_id, 1, question="The private document", scope="all"))
+    assert events(followup.text)[-1][0] == "done"
+    dialogue = json.loads(model.rewrites[0][-1].content)["dialogue"]
+    assert [message["text"] for message in dialogue] == ["Explain it", CLARIFICATION_MESSAGE]
 
 
 def test_disconnect_closes_gemini_stream_before_saving(env, monkeypatch):

@@ -82,6 +82,8 @@ def stage_document_deletion(db: Session, documents: list[Document]) -> list[str]
         document.error_message = None
         document.filename = "Deleted document"
         document.content_sha256 = None
+        document.source_metadata = document.index_fingerprint = document.index_model = None
+        document.reindex_status = None
         document.processing_lease = document.processing_lease_until = None
     return ids
 

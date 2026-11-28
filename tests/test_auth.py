@@ -17,7 +17,7 @@ from app.config import settings, Settings
 from app.core.db import Base
 from app.core.auth import COOKIE_NAME, token_hash
 from app.core.passwords import hash_password, verify_password
-from app.core.migrate import migrate_memory, migrate_phase1 as migrate_auth
+from app.core.migrate import migrate_memory, migrate_phase2 as migrate_auth
 from app.models.user import User, UserSession, AuthRateLimit
 from app.models.document import Document
 from app.models.conversation import Conversation, ConversationTurn
@@ -49,7 +49,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(EmbeddingService, "embed_text", lambda text: vector)
     monkeypatch.setattr(EmbeddingService, "embed_texts", lambda texts: [vector for text in texts])
     llm = MagicMock()
-    llm.invoke.return_value = AIMessage(content="Grounded test answer", usage_metadata={"input_tokens": 2, "output_tokens": 2, "total_tokens": 4})
+    llm.invoke.return_value = AIMessage(content="Grounded test answer [S1]", usage_metadata={"input_tokens": 2, "output_tokens": 2, "total_tokens": 4})
     with patch("app.core.llm.get_llm", return_value=llm):
         yield factory, llm
     app.dependency_overrides.clear()

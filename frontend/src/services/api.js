@@ -10,7 +10,7 @@ function parseErrorMessage(data, fallback) {
   return data?.message || fallback;
 }
 export function clearAuthSession() { csrfToken = null; sessionGeneration += 1; }
-async function request(path, { method = 'GET', body, protectedRequest = true, bindSession = true, signal, stream } = {}) {
+async function request(path, { method = 'GET', body, protectedRequest = true, bindSession = true, signal, stream, image } = {}) {
   const generation = sessionGeneration;
   const headers = {};
   if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
@@ -34,6 +34,10 @@ async function request(path, { method = 'GET', body, protectedRequest = true, bi
     if (stream) {
       if (!res.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('Alex did not return a chat stream.');
       return res.body;
+    }
+    if (image) {
+      if (!res.headers.get('content-type')?.startsWith('image/png')) throw new Error('Alex did not return a PDF page.');
+      return res.blob();
     }
     return res.status === 204 ? null : await res.json();
   } catch (err) {
@@ -63,6 +67,11 @@ export function uploadDocument(file, chatId = null) {
 }
 export function deleteDocument(id) { return request(`/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
 export function retryDocument(id) { return request(`/documents/${encodeURIComponent(id)}/retry`, { method: 'POST' }); }
+export function reindexDocument(id) { return request(`/documents/${encodeURIComponent(id)}/reindex`, { method: 'POST' }); }
+export function fetchDocument(id, signal) { return request(`/documents/${encodeURIComponent(id)}`, { signal }); }
+export function fetchPdfPage(id, page, signal) {
+  return request(`/documents/${encodeURIComponent(id)}/pages/${encodeURIComponent(page)}`, { signal, image: true });
+}
 export function deleteChatDocuments(id) {
   if (!id) return Promise.resolve({ deleted_count: 0 });
   return request(`/documents/chat/${encodeURIComponent(id)}`, { method: 'DELETE' });

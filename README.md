@@ -25,16 +25,15 @@ generation, authentication, and history.
 | Streaming chat | Read Gemini answers as they arrive, stop or retry generation, and regenerate the latest saved answer. |
 | Conversation memory | Ask follow-up questions using bounded, scope-specific dialogue context. |
 | Persistent history | Create, rename, reopen, and delete conversations from a responsive sidebar. |
-| Source references | Inspect retrieved filenames, page numbers when available, and similarity scores. |
-| Document ingestion | Queue PDF, DOCX, and UTF-8 TXT files, watch indexing progress, and retry failed jobs. |
+| Source references | Open inline citations to see the evidence excerpt, section, and cited PDF page with highlights when available. |
+| Document ingestion | Queue PDF, DOCX, and UTF-8 TXT files, watch progress, and retry or re-index documents. |
+| Hybrid retrieval | Search by meaning and keywords, with document and metadata filters. |
 | Authentication | Sign up, sign in, and sign out using revocable server-side cookie sessions. |
 | User isolation | Access only your own conversations, exchanges, and documents. |
 
 Conversation lists and message history are paginated. Switching chats guards against
 late responses appearing in the wrong conversation. Starting a new chat retains
 previous messages and attached documents.
-
-Hybrid search and automated RAG evaluation are planned for later phases.
 
 ## Architecture
 
@@ -57,27 +56,28 @@ flowchart TD
 
 ### Document question answering
 
-1. **Ingest:** Upload validates and stores the file and queues a PostgreSQL row. An API-hosted
-   worker extracts and chunks text, then embeds batches with FastEmbed. The original file
-   stays in configured document storage. Retrieval uses documents whose indexing is complete.
-2. **Contextualize:** Load recent successful exchanges from the current conversation
-   and retrieval scope. LangGraph uses that context to resolve follow-up references.
-3. **Retrieve:** Embed the question and search owner-authorized documents with
-   pgvector cosine distance. Apply conversation/document filters and a relevance threshold.
-4. **Generate:** Give Gemini the retrieved context. If no relevant context is found,
-   return an insufficient-context response instead of generating a document answer.
-5. **Persist:** Stream answer text over SSE and commit a completed exchange atomically with its scope,
-   citations, and token usage. Revision checks reject competing stale writes. Regeneration replaces
-   the last answer in place and loads prompt history from before the target exchange.
-
-Citations identify retrieved sources; they do not independently verify every generated
-claim. Conversation history helps interpret questions and is not treated as document evidence.
+1. The ingestion worker extracts sections, headings, and file metadata from PDF, DOCX, and UTF-8 text.
+   Chunks respect section and PDF page boundaries. FastEmbed embeds them in batches. PDF passages
+   can carry normalized page coordinates for complete lines available from the text layer.
+2. LangGraph uses scoped conversation history to resolve follow-up questions. It asks for clarification
+   when the reference is ambiguous and falls back to the original question if rewriting fails.
+3. PostgreSQL searches the same authorized documents with pgvector cosine distance and weighted
+   English full-text search. Reciprocal Rank Fusion combines their ranked results. An optional
+   local FastEmbed cross-encoder reranks the highest candidates. The selector removes redundant
+   passages and fits the evidence into an estimated token budget.
+4. Gemini receives numbered excerpts as untrusted evidence. The server filters out unknown
+   citation labels and gives an insufficient-evidence response when there are no selected passages
+   or when the generated answer contains no valid citations. Citation validation verifies the
+   source mapping. It cannot determine whether a passage logically supports every claim.
+5. The server streams answer text over SSE and commits the completed exchange with its filters,
+   citations, and token usage. Revision checks, retry receipts, and regeneration are preserved.
 
 ### Memory and history
 
 The existing `conversations` and `conversation_turns` tables are the single source of
 truth for both memory and displayed history. General chat, all-document research, and
-specific-document research have separate memory scopes. Prompt history is bounded by
+specific-document research have separate memory scopes. Research history keeps clarification
+exchanges so the next message can resolve the earlier question. Prompt history is bounded by
 turn count and character budget; full completed exchanges remain stored until deletion.
 
 The frontend restores the last selected conversation by a per-user ID preference.
@@ -156,9 +156,8 @@ python -m app.core.migrate
 uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-The migration command applies the memory, authentication, and history migrations.
-Run it before starting an upgraded installation. API startup rejects a partially
-migrated ownership or history schema.
+The migration command applies migrations 001–005. Run it before starting an upgraded
+installation. API startup rejects a partially migrated schema.
 
 ### 3. Start the frontend
 
@@ -217,8 +216,18 @@ that driver's package. CI also uses `postgresql+psycopg2://` explicitly.
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1000` / `150` characters |
 | `RAG_TOP_K` | `5` |
 | `RAG_SIMILARITY_THRESHOLD` | `0.48` maximum cosine distance; lower is closer. |
+| `RAG_RETRIEVAL_MODE` | `hybrid`; set `vector` to use semantic retrieval only. |
+| `RAG_VECTOR_CANDIDATES` / `RAG_TEXT_CANDIDATES` | `20` / `20` candidates per search arm. |
+| `RAG_RRF_K` | `60` rank-fusion constant. |
+| `RAG_CONTEXT_TOKENS` | `1800` estimated tokens for the serialized evidence passages. |
+| `RAG_RERANK_MODEL` / `RAG_RERANK_CANDIDATES` | Disabled / `12`. A missing or unavailable model falls back to fused ranks. |
 | `MEMORY_MAX_TURNS` | `8` successful exchanges per conversation and scope. |
 | `MEMORY_MAX_CHARS` | `12000` characters; not an exact token limit. |
+
+To enable cross-encoder reranking, pre-cache a supported FastEmbed model in the runtime
+cache and set `RAG_RERANK_MODEL`. For example, download the model once in the deployment environment
+with `python -c 'from fastembed.rerank.cross_encoder import TextCrossEncoder; TextCrossEncoder("Xenova/ms-marco-MiniLM-L-6-v2")'`.
+Requests use the local cache only. Benchmark latency on the target hardware before enabling it.
 
 ### Sessions and authentication
 
@@ -259,6 +268,8 @@ Login and signup establish sessions and enforce origin and rate-limit checks.
 | Documents | `GET /documents` | List owned documents, optionally filtered by `chat_id`. |
 | Documents | `GET /documents/{document_id}` | Retrieve document details. |
 | Documents | `POST /documents/{document_id}/retry` | Queue an owned failed document again. |
+| Documents | `POST /documents/{document_id}/reindex` | Queue a replacement index for an owned ready document. |
+| Documents | `GET /documents/{document_id}/pages/{page_number}` | Render a page of an owned PDF as a private PNG. |
 | Documents | `DELETE /documents/{document_id}` | Delete a document and its chunks. |
 | Documents | `DELETE /documents/chat/{chat_id}` | Delete a conversation's attached documents only. |
 
@@ -304,7 +315,12 @@ also requires the session cookie and `X-CSRF-Token`.
 Use `general` for Gemini chat, `all` for the conversation's ready documents, or
 `document` with a `document_id`. To regenerate, send `regenerate_turn_id` from the
 latest assistant message with `chat_id`, `request_id`, and `expected_revision`.
-The server uses the stored question and scope for regeneration.
+The server uses the stored question, scope, and filters for regeneration.
+
+For document research, `POST /chat/stream` and `POST /chat` accept an optional
+`retrieval_filters` object with `document_ids`, `file_types`, `filename`, `section`,
+`author`, `page_from`, and `page_to`. Filters narrow the authenticated user's scope.
+The composer exposes file type, filename, and section filters.
 
 The stream emits `start`, `delta` text events, then `done` with the committed
 messages and revision, or `error`. Keep-alive comments can arrive between events.
@@ -323,6 +339,14 @@ with HTTP 200 and `duplicate: true`. `GET /documents` exposes `status`,
 `processing_progress`, and `max_upload_size_mb`. The states are `PENDING`,
 `PROCESSING`, `READY` (completed), and `FAILED`. Failed jobs expose a safe error
 message and can be queued again with `POST /documents/{document_id}/retry`.
+
+Use **Re-index** in the document list or call the re-index endpoint after
+changing chunk settings. The worker keeps the current index searchable while building
+the replacement and swaps it in one transaction. A failure keeps the prior index
+and exposes the separate `reindex_status` and error. Re-indexing requires the original
+file in persistent storage. Old saved citations retain their excerpts and page numbers.
+PDF previews require a readable original file. Scanned pages without a text layer
+have no OCR-derived evidence or highlights.
 
 ## Security and data lifecycle
 
@@ -365,7 +389,7 @@ Never point it at an application database.
 After setting that variable securely in your shell:
 
 ```bash
-python -m pytest tests/test_memory_postgres.py tests/test_auth_postgres.py tests/test_history_postgres.py -v
+python -m pytest tests/test_memory_postgres.py tests/test_auth_postgres.py tests/test_history_postgres.py tests/test_phase2_retrieval.py -v
 ```
 
 Frontend checks, from `frontend/`:
@@ -379,6 +403,49 @@ Coverage includes authentication, ownership, memory isolation, pagination, delet
 reopening, and stale asynchronous responses. There is currently no frontend lint
 script. GitHub Actions runs backend lint, tests with PostgreSQL and pgvector, Docker
 build validation, and frontend tests and build.
+
+### RAG evaluation
+
+Set `ALEX_EVAL_DATABASE_URL` to a disposable pgvector database named `alex_memory_test*`
+with permission to create schemas. The runner ingests only the synthetic fixture in
+`evaluation/rag_cases.json`, warms retrieval, and measures Recall@K, MRR, abstention on
+unanswerable queries, and retrieval latency. `--answers` calls Gemini with synthetic data
+and measures answer-term coverage, lexical faithfulness, citation correctness against the
+gold passages, and provider-reported usage. Answer scores are lexical proxies.
+
+```bash
+PYTHONPATH=. python evaluation/run_rag.py --label phase2-hybrid --output /tmp/alex-phase2.json
+PYTHONPATH=. python evaluation/explain_indexes.py
+```
+
+To compare with the Phase 1 implementation, extract the original backend into a temporary
+directory and run the same evaluator with that directory on the Python path.
+
+```bash
+baseline_dir=$(mktemp -d)
+git archive de0aae4 app | tar -x -C "$baseline_dir"
+PYTHONPATH="$baseline_dir" python evaluation/run_rag.py --label phase1-vector --output /tmp/alex-phase1.json
+```
+
+The local PostgreSQL 16 run used FastEmbed, 12 synthetic questions, and 60 warm retrieval
+samples per configuration. Ten questions had labeled evidence. The other two measured
+whether retrieval returned any candidate.
+
+| Metric | Phase 1 vector | Phase 2 hybrid | Phase 2 with local reranker |
+| --- | ---: | ---: | ---: |
+| Recall@5 | 1.00 | 1.00 | 1.00 |
+| MRR | 1.00 | 1.00 | 1.00 |
+| Unanswerable questions with no candidates | 0/2 | 1/2 | 1/2 |
+| Retrieval p50 | 10.9 ms | 13.5 ms | 90.3 ms |
+| Retrieval p95 | 16.2 ms | 23.4 ms | 138.4 ms |
+
+After `VACUUM (ANALYZE)`, the selective hybrid query in the 41,568-chunk PostgreSQL
+plan fixture used both new indexes. Median SQL execution time was 10.0 ms with the
+indexes and 242.9 ms without them. The benchmark is a controlled comparison of one
+query shape. Production results depend on query selectivity, table size, and index maintenance.
+Gemini denied the live generation requests in this run. The evaluation recorded one
+local Phase 2 abstention without a model call. Live answer-quality and token-usage
+comparisons remain unmeasured.
 
 ## Deployment
 
@@ -397,8 +464,16 @@ Before rolling out an upgraded backend:
 4. Set `APP_ENV=production`, `SESSION_COOKIE_SECURE=true`, trusted frontend origins,
    and HTTPS. The container listens on the supplied `PORT` (default `8000`).
 
-Migrations 001–004 are additive and repeatable. They preserve existing records and
-leave unowned legacy data quarantined. No destructive rollback migration is provided.
+Migrations 001–005 are additive and repeatable. Migration 005 adds document index
+versions, fingerprints, model names, source metadata, and re-index status. It adds
+chunk sections, locations, and versions, plus persisted filters and filter keys for
+conversation turns. It creates a weighted full-text GIN index and a partial index for
+ready documents by owner and conversation. Index creation can block writes on populated
+tables. Schedule the migration accordingly. Existing owned documents stay searchable as
+version 0. Re-index them to populate structure, metadata, deterministic chunk IDs, and
+PDF locations. Legacy vectors without a recorded model are assumed to use the deployment's
+existing embedding model. Changing the model at the same dimension requires re-indexing
+legacy documents. Changing the vector dimension requires a separate schema migration.
 
 Docker Compose is a development stack with bind mounts and a reload-enabled web
 service. If running its API container, configure `DATABASE_URL` to use the `postgres`
@@ -438,7 +513,8 @@ Alex/
 │   ├── src/services/          # Credentialed API client
 │   ├── src/state/             # Conversation workspace controller and React hook
 │   └── tests/                 # API and workspace regression tests
-├── migrations/                # Additive SQL migrations 001–004
+├── migrations/                # Additive SQL migrations 001–005
+├── evaluation/                # Gold cases, RAG metrics, and PostgreSQL plan benchmark
 ├── tests/                     # Backend unit and integration tests
 ├── docs/                      # Architecture decisions and implementation reports
 ├── .github/workflows/         # CI checks
@@ -450,8 +526,6 @@ Alex/
 
 ## Roadmap
 
-- Hybrid vector/full-text retrieval with configurable result fusion.
-- Reproducible RAG evaluation for retrieval, faithfulness, citations, and latency.
 - Email verification, account recovery, and additional identity protections.
 - Scheduled cleanup retries, storage quotas, and operational retention tooling.
 

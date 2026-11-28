@@ -52,14 +52,14 @@ def test_build_context_formatting():
         }
     ]
     context = RAGService.build_context(chunks)
-    assert "SOURCE 1" in context
-    assert "Document: quantum_computing.pdf" in context
-    assert "Page: 3" in context
+    assert "\"source\": \"S1\"" in context
+    assert "quantum_computing.pdf" in context
+    assert "\"page\": 3" in context
     assert "Qubits exhibit superposition and entanglement." in context
 
-    assert "SOURCE 2" in context
-    assert "Document: notes.txt" in context
-    assert "Page: N/A" in context
+    assert "\"source\": \"S2\"" in context
+    assert "notes.txt" in context
+    assert "\"page\": null" in context
     assert "Quantum decoherence occurs due to thermal noise." in context
 
 

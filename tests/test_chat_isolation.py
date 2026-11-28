@@ -133,7 +133,7 @@ def test_rag_isolated_by_chat_id():
 
     mock_llm = MagicMock()
     mock_llm.invoke.return_value = AIMessage(
-        content="Quantum entanglement describes non-classical correlations between particles.",
+        content="Quantum entanglement describes non-classical correlations between particles. [S1]",
         usage_metadata={"input_tokens": 30, "output_tokens": 15, "total_tokens": 45}
     )
 

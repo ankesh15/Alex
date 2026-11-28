@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = Field(default=1000, ge=1, le=100000)
     CHUNK_OVERLAP: int = Field(default=150, ge=0)
     RAG_TOP_K: int = Field(default=5, ge=1, le=100)
+    RAG_RETRIEVAL_MODE: Literal["hybrid", "vector"] = "hybrid"
+    RAG_VECTOR_CANDIDATES: int = Field(default=20, ge=1, le=200)
+    RAG_TEXT_CANDIDATES: int = Field(default=20, ge=1, le=200)
+    RAG_RRF_K: int = Field(default=60, ge=1, le=1000)
+    RAG_CONTEXT_TOKENS: int = Field(default=1800, ge=128, le=32000)
+    RAG_RERANK_MODEL: str = ""
+    RAG_RERANK_CANDIDATES: int = Field(default=12, ge=1, le=100)
     # Cosine distance threshold (0.0 is identical; <= threshold is considered relevant)
     RAG_SIMILARITY_THRESHOLD: float = Field(default=0.48, ge=0, le=2)
 

@@ -12,7 +12,7 @@ from app.api.main import app
 from app.api.v1.endpoints.chat import get_db
 from app.config import settings
 from app.core.db import Base
-from app.core.migrate import migrate_phase1 as migrate_memory
+from app.core.migrate import migrate_phase2 as migrate_memory
 from app.models.conversation import Conversation, ConversationTurn
 from app.services.conversation_memory import ConversationMemory, ConversationConflict
 from app.services.rag_service import RAGService, INSUFFICIENT_CONTEXT_MESSAGE
@@ -197,7 +197,8 @@ def test_rag_follow_up_rewrites_retrieval_preserves_grounding_and_citations(db):
                "page_number": 2, "content": "Raft uses leader election.", "similarity_score": 0.9}]
     store(db, scope="document:doc-a", question="What is Raft?", answer="Raft is a consensus algorithm.")
     llm = MagicMock()
-    llm.invoke.side_effect = [response("How does Raft elect its leader?", 5), response("Raft elects a leader [raft.txt, p2].", 9)]
+    llm.invoke.side_effect = [response('{"status":"rewritten","query":"How does Raft elect its leader?"}', 5),
+                              response("Raft elects a leader [S1].", 9)]
     with patch.object(RAGService, "retrieve_context", return_value=chunks) as retrieve:
         result = RAGService.run_rag(db, "How does it elect a leader?", "doc-a", "chat-a", llm=llm, user_id="test-user")
     assert retrieve.call_args.kwargs["question"] == "How does Raft elect its leader?"

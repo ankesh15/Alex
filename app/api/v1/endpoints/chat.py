@@ -56,7 +56,7 @@ def chat_with_documents(
             document_id=request.document_id,
             chat_id=request.chat_id,
             top_k=request.top_k,
-            user_id=user.user_id
+            user_id=user.user_id, filters=request.retrieval_filters,
         )
     except ConversationConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

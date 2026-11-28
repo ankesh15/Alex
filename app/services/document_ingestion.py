@@ -1,8 +1,9 @@
 import json
+import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
 from threading import Event, Thread
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
@@ -27,7 +28,11 @@ def _lease_deadline(now):
 
 def _claim(session_factory):
     now = datetime.now(timezone.utc)
-    eligible = or_(Document.status == "PENDING", and_(Document.status == "PROCESSING", or_(
+    pending = or_(Document.status == "PENDING",
+                  and_(Document.status == "READY", Document.reindex_status == "PENDING"))
+    processing = or_(Document.status == "PROCESSING",
+                     and_(Document.status == "READY", Document.reindex_status == "PROCESSING"))
+    eligible = or_(pending, and_(processing, or_(
         Document.processing_lease_until <= now,
         and_(Document.processing_lease_until.is_(None),
              Document.updated_at <= now - timedelta(seconds=settings.DOCUMENT_LEASE_SECONDS)),
@@ -44,25 +49,37 @@ def _claim(session_factory):
         if candidate is None:
             return None
         if candidate.processing_attempts >= MAX_ATTEMPTS:
-            candidate.status = "FAILED"
-            candidate.error_message = "Processing was interrupted repeatedly. Retry the document when ready."
-            candidate.processing_lease = candidate.processing_lease_until = None
+            _fail(candidate, "Processing was interrupted repeatedly. Retry the document when ready.")
             db.commit()
             return None
         lease = str(uuid4())
-        candidate.status = "PROCESSING"
+        if candidate.status == "READY":
+            candidate.reindex_status = "PROCESSING"
+        else:
+            candidate.status = "PROCESSING"
         candidate.processing_progress = 10
         candidate.processing_attempts += 1
         candidate.processing_lease = lease
         candidate.processing_lease_until = _lease_deadline(now)
         candidate.error_message = None
-        job = (candidate.id, lease, candidate.stored_filename, candidate.file_type)
+        job = (candidate.id, lease, candidate.stored_filename, candidate.file_type, candidate.content_sha256)
         db.commit()
         return job
 
 
 def _leased(db: Session, document_id: str, lease: str):
-    return db.query(Document).filter_by(id=document_id, processing_lease=lease, status="PROCESSING")
+    return db.query(Document).filter_by(id=document_id, processing_lease=lease).filter(or_(
+        Document.status == "PROCESSING", and_(Document.status == "READY", Document.reindex_status == "PROCESSING"),
+    ))
+
+
+def _fail(document, message):
+    if document.status == "READY":
+        document.reindex_status = "FAILED"
+    else:
+        document.status = "FAILED"
+    document.processing_lease = document.processing_lease_until = None
+    document.error_message = message
 
 
 def _progress(session_factory, document_id: str, lease: str, percent: int) -> bool:
@@ -75,28 +92,48 @@ def _progress(session_factory, document_id: str, lease: str, percent: int) -> bo
         return count == 1
 
 
-def _finish(session_factory, document_id, lease, pages, chunks, embeddings):
+def _finish(session_factory, document_id, lease, pages, chunks, embeddings, fingerprint):
     with session_factory() as db:
         document = _leased(db, document_id, lease).with_for_update().first()
         if document is None:
             return
+        version = document.index_version + 1
         db.query(DocumentChunk).filter_by(document_id=document_id).delete(synchronize_session=False)
         db.add_all([
-            DocumentChunk(document_id=document_id, chunk_index=item["chunk_index"], content=item["content"],
-                          page_number=item["page_number"], embedding=embedding)
+            DocumentChunk(id=_chunk_id(document_id, fingerprint, item), document_id=document_id,
+                          chunk_index=item["chunk_index"], content=item["content"], page_number=item["page_number"],
+                          section=item["section"], location=item["location"], index_version=version, embedding=embedding)
             for item, embedding in zip(chunks, embeddings, strict=True)
         ])
-        document.extracted_text = json.dumps(pages)
+        document.extracted_text = json.dumps([{key: page[key] for key in ("text", "page_number")} for page in pages])
         document.status = "READY"
+        document.source_metadata = pages[0].get("metadata") or {}
+        document.index_version = version
+        document.index_fingerprint = fingerprint
+        document.index_model = settings.EMBEDDING_MODEL
+        document.reindex_status = None
         document.processing_progress = 100
         document.processing_lease = document.processing_lease_until = None
         db.commit()
 
 
-def _process(session_factory, document_id, lease, stored_filename, file_type):
+def _chunk_id(document_id, fingerprint, chunk):
+    source = json.dumps([document_id, fingerprint, chunk["chunk_index"], chunk["page_number"],
+                         chunk["section"], chunk["content"]], ensure_ascii=False)
+    return str(uuid5(NAMESPACE_URL, source))
+
+
+def _process(session_factory, document_id, lease, stored_filename, file_type, known_digest):
     path = safe_file_path(stored_filename)
     if path is None:
         raise ValueError("Invalid document storage path.")
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if known_digest and known_digest != digest:
+        raise ValueError("The stored file no longer matches the original upload.")
+    profile = [2, digest, file_type, settings.EMBEDDING_MODEL, settings.EMBEDDING_DIMENSION,
+               settings.CHUNK_SIZE, settings.CHUNK_OVERLAP]
+    fingerprint = hashlib.sha256(json.dumps(profile).encode()).hexdigest()
     pages = DocumentProcessor.extract_text(str(path), file_type)
     if sum(len(page["text"]) for page in pages) > settings.DOCUMENT_MAX_TEXT_CHARS:
         raise ValueError("Document exceeds the extracted text limit.")
@@ -111,12 +148,13 @@ def _process(session_factory, document_id, lease, stored_filename, file_type):
     for index in range(0, len(chunks), EMBEDDING_BATCH_SIZE):
         if not _progress(session_factory, document_id, lease, 50 + 45 * index // len(chunks)):
             return
-        texts = [item["content"] for item in chunks[index:index + EMBEDDING_BATCH_SIZE]]
+        texts = [f"{item['section']}\n{item['content']}" if item["section"] else item["content"]
+                 for item in chunks[index:index + EMBEDDING_BATCH_SIZE]]
         vectors = EmbeddingService.embed_texts(texts)
         if len(texts) != len(vectors):
             raise ValueError("Embedding batch was incomplete.")
         embeddings.extend(vectors)
-    _finish(session_factory, document_id, lease, pages, chunks, embeddings)
+    _finish(session_factory, document_id, lease, pages, chunks, embeddings, fingerprint)
 
 
 def process_next(session_factory) -> bool:
@@ -129,11 +167,10 @@ def process_next(session_factory) -> bool:
     except Exception as exc:
         logger.warning("Document processing failed for %s (%s)", document_id, type(exc).__name__)
         with session_factory() as db:
-            _leased(db, document_id, lease).update({
-                "status": "FAILED", "processing_lease": None, "processing_lease_until": None,
-                "error_message": "Could not extract and index this file. Check its contents or retry processing.",
-            }, synchronize_session=False)
-            db.commit()
+            document = _leased(db, document_id, lease).with_for_update().first()
+            if document:
+                _fail(document, "Could not extract and index this file. Check its contents or retry processing.")
+                db.commit()
     return True
 
 

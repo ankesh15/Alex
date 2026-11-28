@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Sparkles, RotateCcw } from 'lucide-react';
 import Citations from './Citations';
+import CitationViewer from './CitationViewer';
 import MessageContent from './MessageContent';
 import CopyButton from './CopyButton';
 
 export default function ChatMessage({ message, onRegenerate }) {
   const { role, content, citations, attachments, streaming, interrupted, tokenUsage } = message;
+  const [source, setSource] = useState(null);
 
   const formatFileSize = (bytes) => {
     if (!bytes) return '0 B';
@@ -70,11 +72,12 @@ export default function ChatMessage({ message, onRegenerate }) {
 
         {streaming || interrupted ? (
           <p className="whitespace-pre-wrap break-words leading-7" aria-busy={streaming || undefined}>{content}</p>
-        ) : <MessageContent content={content} />}
+        ) : <MessageContent content={content} citations={citations} onCitation={setSource} />}
 
         {citations && citations.length > 0 && (
-          <Citations citations={citations} />
+          <Citations citations={citations} onSelect={setSource} />
         )}
+        {source && <CitationViewer key={source.chunk_id} citation={source} onClose={() => setSource(null)} />}
         {!streaming && (content || onRegenerate) && <div className="mt-3 flex flex-wrap gap-2">
           {content && <CopyButton text={content} />}
           {onRegenerate && <button type="button" onClick={onRegenerate} className="message-action">

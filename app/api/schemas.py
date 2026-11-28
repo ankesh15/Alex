@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import List, Literal, Optional
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from app.services.retrieval_types import RetrievalFilters
 
 
 class LoginRequest(BaseModel):
@@ -55,6 +56,9 @@ class DocumentResponse(BaseModel):
     file_size: int
     status: str
     processing_progress: int = 0
+    index_version: int = 0
+    reindex_status: str | None = None
+    source_metadata: dict[str, str] | None = None
     duplicate: bool = False
     error_message: Optional[str] = None
     created_at: datetime
@@ -64,7 +68,7 @@ class DocumentResponse(BaseModel):
 
     @model_validator(mode="after")
     def completed_progress(self):
-        if self.status == "READY":
+        if self.status == "READY" and self.reindex_status is None:
             self.processing_progress = 100
         return self
 
@@ -86,6 +90,7 @@ class ChatRequest(BaseModel):
     document_id: Optional[str] = Field(default=None, min_length=1, max_length=36)
     chat_id: Optional[str] = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     top_k: Optional[int] = Field(default=None, ge=1, le=100)
+    retrieval_filters: RetrievalFilters | None = None
 
 
 class CitationSchema(BaseModel):
@@ -94,6 +99,12 @@ class CitationSchema(BaseModel):
     page_number: Optional[int] = None
     chunk_id: str
     relevance_score: float
+    label: str | None = None
+    quote: str | None = None
+    section: str | None = None
+    file_type: str | None = None
+    index_version: int | None = None
+    location: dict[str, list[list[float]]] | None = None
 
 
 class ChatResponse(BaseModel):
@@ -123,17 +134,21 @@ class ChatStreamRequest(BaseModel):
     scope: Literal["general", "all", "document"] | None = None
     document_id: str | None = Field(default=None, min_length=1, max_length=36)
     regenerate_turn_id: UUID | None = None
+    retrieval_filters: RetrievalFilters | None = None
 
     @model_validator(mode="after")
     def validate_operation(self):
         if self.regenerate_turn_id is not None:
-            if any(value is not None for value in (self.question, self.scope, self.document_id)):
+            inputs = (self.question, self.scope, self.document_id, self.retrieval_filters)
+            if any(value is not None for value in inputs):
                 raise ValueError("Regeneration uses the stored question and scope.")
         else:
             if not self.question or not self.question.strip() or "\x00" in self.question or self.scope is None:
                 raise ValueError("A nonempty question and scope are required.")
             if (self.scope == "document") != (self.document_id is not None):
                 raise ValueError("Select a document only for document scope.")
+            if self.scope == "general" and self.retrieval_filters is not None:
+                raise ValueError("Retrieval filters require document chat.")
             self.question = self.question.strip()
         return self
 

@@ -53,6 +53,8 @@ class ConversationTurn(Base):
     status = Column(String(20), nullable=False)
     stream_request_id = Column(String(36), nullable=True)
     stream_request_hash = Column(String(64), nullable=True)
+    retrieval_filters = Column(JSON, nullable=True)
+    retrieval_filter_key = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False,
                         server_default=func.now(),
                         default=lambda: datetime.datetime.now(datetime.timezone.utc))

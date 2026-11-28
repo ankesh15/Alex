@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { FileText, Trash2, CheckCircle, Clock, XCircle, AlertTriangle } from 'lucide-react';
-import { deleteDocument, retryDocument } from '../services/api';
+import { deleteDocument, reindexDocument, retryDocument } from '../services/api';
 
 export default function DocumentList({ documents, isLoading, error, onRetry, onRetrySettled, onDocumentDeleted }) {
   const [deletingId, setDeletingId] = useState(null);
@@ -8,11 +8,11 @@ export default function DocumentList({ documents, isLoading, error, onRetry, onR
   const [deleteError, setDeleteError] = useState('');
   const [retryingId, setRetryingId] = useState(null);
 
-  const retry = async id => {
+  const queue = async (id, reindex = false) => {
     setRetryingId(id);
     setDeleteError('');
     try {
-      await retryDocument(id);
+      await (reindex ? reindexDocument(id) : retryDocument(id));
       await onRetrySettled?.();
     } catch (err) { setDeleteError(err.message); }
     finally { setRetryingId(null); }
@@ -140,16 +140,20 @@ export default function DocumentList({ documents, isLoading, error, onRetry, onR
                   <div className="text-sm font-medium text-slate-900 truncate" title={doc.filename}>
                     {doc.filename}
                   </div>
+                  {doc.source_metadata?.author && <p className="truncate text-xs text-slate-500">{doc.source_metadata.author}</p>}
                   <div className="flex items-center space-x-2 text-xs text-slate-500 mt-1">
                     <span>{formatFileSize(doc.file_size)}</span>
                     <span>•</span>
                     <span>{formatDate(doc.created_at)}</span>
                   </div>
-                  {['PENDING', 'PROCESSING'].includes(doc.status) && <div className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+                  {(['PENDING', 'PROCESSING'].includes(doc.status) || ['PENDING', 'PROCESSING'].includes(doc.reindex_status))
+                    && <div className="mt-2 flex items-center gap-2 text-xs text-slate-600">
                     <progress className="h-2 w-24 max-w-full accent-sky-600" value={doc.processing_progress ?? 0} max={100}
                       aria-label={`Indexing progress for ${doc.filename}`} />{doc.processing_progress ?? 0}%
+                    {doc.reindex_status && ' · Re-indexing'}
                   </div>}
-                  {doc.status === 'FAILED' && doc.error_message && <p className="mt-1 text-xs text-red-700">{doc.error_message}</p>}
+                  {(doc.status === 'FAILED' || doc.reindex_status === 'FAILED') && doc.error_message
+                    && <p className="mt-1 text-xs text-red-700">{doc.error_message}</p>}
                 </div>
               </div>
 
@@ -157,9 +161,14 @@ export default function DocumentList({ documents, isLoading, error, onRetry, onR
               <div className="flex items-center justify-between sm:justify-end space-x-3 shrink-0">
                 {renderStatusBadge(doc.status)}
                 {doc.status === 'FAILED' && <button type="button" disabled={!!retryingId || !!deletingId}
-                  className="secondary-button text-xs" onClick={() => retry(doc.id)}>
+                  className="secondary-button text-xs" onClick={() => queue(doc.id)}>
                   {retryingId === doc.id ? 'Queuing…' : 'Retry processing'}
                 </button>}
+                {doc.status === 'READY' && !['PENDING', 'PROCESSING'].includes(doc.reindex_status)
+                  && <button type="button" disabled={!!retryingId || !!deletingId} className="secondary-button text-xs"
+                    onClick={() => queue(doc.id, true)}>
+                    {retryingId === doc.id ? 'Queuing…' : doc.reindex_status === 'FAILED' ? 'Retry re-index' : 'Re-index'}
+                  </button>}
 
                 {confirmDeleteId === doc.id ? (
                   <div className="flex items-center space-x-1.5 bg-red-50 p-1 rounded-md border border-red-200">

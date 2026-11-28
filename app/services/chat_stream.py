@@ -20,6 +20,9 @@ from app.models.conversation import ConversationTurn
 from app.services.authorization import owned_conversation, owned_document
 from app.services.conversation_memory import ConversationConflict, ConversationMemory, MemorySnapshot
 from app.services.rag_service import RAGService
+from app.services.grounding import CitationStream
+from app.services.query_processing import SearchQuery, parse_rewrite, rewrite_prompt, without_history
+from app.services.retrieval_types import RetrievalFilters
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +49,8 @@ def exchange(turn: ConversationTurn, revision: int) -> dict:
 def prepare(db: Session, payload: ChatStreamRequest, user_id: str) -> Generation | dict:
     conversation = owned_conversation(db, payload.chat_id, user_id)
     request_id = str(payload.request_id)
-    request_hash = hashlib.sha256(payload.model_dump_json().encode()).hexdigest()
+    excluded = {"retrieval_filters"} if payload.retrieval_filters is None else set()
+    request_hash = hashlib.sha256(payload.model_dump_json(exclude=excluded).encode()).hexdigest()
     turns = db.query(ConversationTurn).filter_by(conversation_id=payload.chat_id, user_id=user_id)
     saved = turns.filter_by(stream_request_id=request_id).first()
     if saved is not None:
@@ -63,26 +67,30 @@ def prepare(db: Session, payload: ChatStreamRequest, user_id: str) -> Generation
             raise HTTPException(409, "Only the latest saved answer can be regenerated.")
         replacement_id, before_turn = last.id, last.turn_number
         question, scope = last.question, last.scope
+        filters = last.retrieval_filters
     else:
         question = payload.question
         scope = f"document:{payload.document_id}" if payload.scope == "document" else payload.scope
+        filters = payload.retrieval_filters.canonical() if payload.retrieval_filters else None
 
     if scope.startswith("document:"):
         document = owned_document(db, scope.split(":", 1)[1], user_id, payload.chat_id)
         if document.status != "READY":
             raise HTTPException(409, "Wait for the document to finish processing before asking about it.")
-    snapshot = ConversationMemory.load(db, payload.chat_id, scope, user_id=user_id, before_turn=before_turn)
+    snapshot = ConversationMemory.load(db, payload.chat_id, scope, user_id=user_id, before_turn=before_turn,
+                                       filters=filters)
     return Generation(snapshot, question, request_id, request_hash, replacement_id)
 
 
-def _prepare_research(bind, generation: Generation, retrieval_question: str, usage: dict):
+def _prepare_research(bind, generation: Generation, search: SearchQuery, usage: dict):
     snapshot = generation.snapshot
     document_id = snapshot.scope.split(":", 1)[1] if snapshot.scope.startswith("document:") else None
     with Session(bind=bind) as db:
         graph = create_rag_graph(db, user_id=snapshot.user_id, prepare_only=True)
+        filters = RetrievalFilters.model_validate(snapshot.retrieval_filters) if snapshot.retrieval_filters else None
         state = RAGService.initial_state(generation.question, document_id, snapshot.chat_id,
-                                         None, None, snapshot.messages)
-        state.update(retrieval_question=retrieval_question, rewrite_token_usage=usage)
+                                         None, None, snapshot.messages, filters)
+        state.update(retrieval_question=search.text, query_ambiguous=search.ambiguous, rewrite_token_usage=usage)
         return graph.invoke(state)
 
 
@@ -90,14 +98,15 @@ async def _rewrite_question(generation: Generation):
     question = generation.question
     if generation.snapshot.messages:
         try:
-            prompt = RAGService.rewrite_prompt(question, generation.snapshot.messages)
+            prompt = rewrite_prompt(question, generation.snapshot.messages)
             response = await llm.get_llm(temperature=0.0).ainvoke(prompt)
             rewritten, usage = llm.parse_llm_response(response)
-            return RAGService.retrieval_question(question, rewritten), usage
+            return parse_rewrite(question, rewritten), usage
         except Exception:
             # A failed rewrite can still retrieve evidence for the original question.
             pass
-    return question, {}
+        return SearchQuery(question), {}
+    return without_history(question), {}
 
 
 def _save(bind, generation: Generation, answer, citations, usage, status):
@@ -148,27 +157,37 @@ async def _generate(bind, generation: Generation):
     else:
         retrieval_question, rewrite_usage = await _rewrite_question(generation)
         research = await asyncio.to_thread(_prepare_research, bind, generation, retrieval_question, rewrite_usage)
-        status = research["status"] if research["status"] == "NO_CONTEXT" else "SUCCESS"
+        status = research["status"] if research["status"] in {"NO_CONTEXT", "CLARIFICATION"} else "SUCCESS"
         citations = research["citations"]
         usage.update(research["rewrite_token_usage"])
         prompt = research.get("prompt")
 
-    if status == "NO_CONTEXT":
+    if status in {"NO_CONTEXT", "CLARIFICATION"}:
         answer = research["answer"]
         yield _event("delta", {"text": answer})
     else:
         tokens = []
+        sanitizer = CitationStream(citations) if snapshot.scope != "general" else None
         async with aclosing(llm.get_llm(temperature=0.0).astream(prompt)) as stream:
             async for chunk in stream:
                 value = chunk.text
                 delta = value if isinstance(value, str) else value()
+                if sanitizer:
+                    delta = sanitizer.push(delta)
                 if delta:
                     tokens.append(delta)
                     yield _event("delta", {"text": delta})
                 _, counts = llm.parse_llm_response(chunk)
                 for key in usage:
                     usage[key] += counts[key]
+        if sanitizer:
+            tail = sanitizer.push("", final=True)
+            if tail:
+                tokens.append(tail)
+                yield _event("delta", {"text": tail})
         answer = "".join(tokens).strip()
+        if sanitizer:
+            answer, citations, status = sanitizer.finalize(answer)
         if not answer or "\x00" in answer:
             raise ValueError("Model returned no usable answer.")
 

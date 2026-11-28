@@ -3,12 +3,16 @@ from sqlalchemy.orm import Session
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import StateGraph, END
 from app.services.rag_service import RAGService, INSUFFICIENT_CONTEXT_MESSAGE, HISTORY_RULES
+from app.services.grounding import CLARIFICATION_MESSAGE, validate_answer
+from app.services.retrieval_types import RetrievalFilters
 
 
 class RAGState(TypedDict):
     question: str
     history: List[BaseMessage]
     retrieval_question: str
+    query_ambiguous: bool
+    filters: RetrievalFilters | None
     rewrite_token_usage: Dict[str, int]
     document_id: Optional[str]
     chat_id: Optional[str]
@@ -34,14 +38,18 @@ def create_rag_graph(db: Session, llm=None, *, user_id: str, prepare_only: bool 
       ↓
     check_context
       ├── no_context  → insufficient_context → END
-      └── has_context → generate_answer → build_citations → END
+      └── has_context → prepare_answer → generate_answer → END
     """
 
     def contextualize_question_node(state: RAGState) -> Dict[str, Any]:
         question, usage = RAGService.contextualize_question(state["question"], state.get("history", []), llm=llm)
-        return {"retrieval_question": question, "rewrite_token_usage": usage}
+        return {"retrieval_question": question.text, "query_ambiguous": question.ambiguous,
+                "rewrite_token_usage": usage}
 
     def retrieve_context_node(state: RAGState) -> Dict[str, Any]:
+        if state.get("query_ambiguous"):
+            db.commit()
+            return {"chunks": []}
         chunks = RAGService.retrieve_context(
             db=db,
             question=state.get("retrieval_question", state["question"]),
@@ -49,7 +57,7 @@ def create_rag_graph(db: Session, llm=None, *, user_id: str, prepare_only: bool 
             chat_id=state.get("chat_id"),
             top_k=state.get("top_k"),
             threshold=state.get("threshold"),
-            user_id=user_id
+            user_id=user_id, original_question=state["question"], filters=state.get("filters"),
         )
         # Retrieval returns plain dictionaries; release its connection before Gemini.
         db.commit()
@@ -62,42 +70,37 @@ def create_rag_graph(db: Session, llm=None, *, user_id: str, prepare_only: bool 
         return "has_context"
 
     def insufficient_context_node(state: RAGState) -> Dict[str, Any]:
+        ambiguous = state.get("query_ambiguous")
         return {
-            "answer": INSUFFICIENT_CONTEXT_MESSAGE,
+            "answer": CLARIFICATION_MESSAGE if ambiguous else INSUFFICIENT_CONTEXT_MESSAGE,
             "citations": [],
-            "status": "NO_CONTEXT",
+            "status": "CLARIFICATION" if ambiguous else "NO_CONTEXT",
             "token_usage": state.get("rewrite_token_usage", {})
         }
 
     def prepare_answer_node(state: RAGState) -> Dict[str, Any]:
         chunks = state["chunks"]
         context_str = RAGService.build_context(chunks)
-        prompt = RAGService.build_prompt(state["question"], context_str)
-        if state.get("history"):
-            prompt = [
-                SystemMessage(content=HISTORY_RULES),
-                *state["history"],
-                HumanMessage(content=prompt),
-            ]
-        return {"context_str": context_str, "prompt": prompt}
+        prompt = [SystemMessage(content=HISTORY_RULES), *state.get("history", []),
+                  HumanMessage(content=RAGService.build_prompt(state["question"], context_str,
+                                                               state.get("retrieval_question")))]
+        return {"context_str": context_str, "prompt": prompt, "citations": RAGService.build_citations(chunks)}
 
     def generate_answer_node(state: RAGState) -> Dict[str, Any]:
         answer, token_usage = RAGService.generate_answer(state["prompt"], llm=llm)
         rewrite_usage = state.get("rewrite_token_usage", {})
         token_usage = {key: token_usage.get(key, 0) + rewrite_usage.get(key, 0)
                        for key in ("prompt_tokens", "completion_tokens", "total_tokens")}
-        is_err = RAGService.is_generation_error(answer)
+        if RAGService.is_generation_error(answer):
+            citations, status = [], "ERROR"
+        else:
+            answer, citations, status = validate_answer(answer, state["citations"])
         return {
             "answer": answer,
             "token_usage": token_usage,
-            "status": "ERROR" if is_err else "SUCCESS"
+            "status": status,
+            "citations": citations,
         }
-
-    def build_citations_node(state: RAGState) -> Dict[str, Any]:
-        if state.get("status") == "ERROR":
-            return {"citations": []}
-        citations = RAGService.build_citations(state["chunks"])
-        return {"citations": citations}
 
     workflow = StateGraph(RAGState)
 
@@ -109,7 +112,6 @@ def create_rag_graph(db: Session, llm=None, *, user_id: str, prepare_only: bool 
     workflow.add_node("prepare_answer", prepare_answer_node)
     if not prepare_only:
         workflow.add_node("generate_answer", generate_answer_node)
-    workflow.add_node("build_citations", build_citations_node)
 
     # Entry point
     if prepare_only:
@@ -130,10 +132,9 @@ def create_rag_graph(db: Session, llm=None, *, user_id: str, prepare_only: bool 
 
     workflow.add_edge("insufficient_context", END)
     if prepare_only:
-        workflow.add_edge("prepare_answer", "build_citations")
+        workflow.add_edge("prepare_answer", END)
     else:
         workflow.add_edge("prepare_answer", "generate_answer")
-        workflow.add_edge("generate_answer", "build_citations")
-    workflow.add_edge("build_citations", END)
+        workflow.add_edge("generate_answer", END)
 
     return workflow.compile()

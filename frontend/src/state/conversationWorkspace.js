@@ -303,7 +303,7 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
         else if (alive && state.active?.id === id) await controller.refreshDocuments(epoch);
       }
     },
-    async send(text, overrideScope = null, onAccepted) {
+    async send(text, overrideScope = null, onAccepted, filters = null) {
       if (!text.trim() || state.historyLoading || state.isUploading || state.mutationId || busy.has(state.active?.id)) return;
       if (!state.active && !await controller.create()) return;
       const scope = overrideScope || state.scope;
@@ -313,7 +313,8 @@ export function createConversationWorkspace({ api, userId, storage = null }) {
       patch({ attachedFiles: state.attachedFiles.filter(document => !attachments.includes(document)), scope });
       await runGeneration({ attachments, payload: { chat_id: state.active.id, request_id: requestUuid(),
         expected_revision: state.active.revision ?? 0, question: text.trim(), scope: documentId ? 'document' : scope,
-        ...(documentId ? { document_id: documentId } : {}) } }, onAccepted);
+        ...(documentId ? { document_id: documentId } : {}),
+        ...(scope !== 'general' && filters ? { retrieval_filters: filters } : {}) } }, onAccepted);
     },
     stopGeneration() { busy.get(state.active?.id)?.abort(); },
     async retryGeneration() {

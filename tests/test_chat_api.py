@@ -76,7 +76,7 @@ def test_chat_success_with_citations():
 
     mock_llm = MagicMock()
     mock_llm.invoke.return_value = AIMessage(
-        content="The Transformer model is based entirely on self-attention mechanisms without recurrent networks.",
+        content="The Transformer model is based entirely on self-attention mechanisms without recurrent networks. [S1]",
         usage_metadata={"input_tokens": 45, "output_tokens": 16, "total_tokens": 61}
     )
 
@@ -177,7 +177,7 @@ def test_chat_document_id_filter():
 
     mock_llm = MagicMock()
     mock_llm.invoke.return_value = AIMessage(
-        content="Document A emphasizes agile methodology and sprints.",
+        content="Document A emphasizes agile methodology and sprints. [S1]",
         usage_metadata={"input_tokens": 35, "output_tokens": 10, "total_tokens": 45}
     )
 

@@ -41,7 +41,8 @@ function Workspace() {
   const readyDocuments = state.documents.filter(document => document.status === 'READY');
   const currentId = state.active?.id;
   const selection = state.selectionVersion;
-  const processingDocuments = state.documents.some(document => ['PENDING', 'PROCESSING'].includes(document.status));
+  const processingDocuments = state.documents.some(document => ['PENDING', 'PROCESSING'].includes(document.status)
+    || ['PENDING', 'PROCESSING'].includes(document.reindex_status));
   const newChat = useCallback(async () => {
     if (controller.getState().creating) return;
     setActiveTab('chat');
@@ -136,7 +137,7 @@ function Workspace() {
                 onRegenerate={() => controller.regenerate()} />
               <div className="composer-dock">
                 <ChatInput key={`${currentId || 'empty'}:${selection}`} text={draft} onTextChange={setDraft}
-                onSendMessage={text => controller.send(text, null, () => setDraft(''))} sendDisabled={!!state.mutationId}
+                onSendMessage={(text, filters) => controller.send(text, null, () => setDraft(''), filters)} sendDisabled={!!state.mutationId}
                 isLoading={state.isSending || state.historyLoading || state.creating || (!!state.historyError && !state.messages.length)}
                 onStopGeneration={state.isSending ? () => controller.stopGeneration() : undefined}
                 documents={state.documents} selectedScope={state.scope} onScopeChange={scope => controller.setScope(scope)}

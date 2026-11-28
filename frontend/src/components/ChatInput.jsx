@@ -22,6 +22,9 @@ export default function ChatInput({
   const fileInputRef = useRef(null);
   const scopeButtonRef = useRef(null);
   const scopeId = useId();
+  const [filename, setFilename] = useState('');
+  const [section, setSection] = useState('');
+  const [fileType, setFileType] = useState('');
 
   const readyDocs = documents.filter((d) => d.status === 'READY');
 
@@ -61,7 +64,12 @@ export default function ChatInput({
   const handleSubmit = (e) => {
     if (e) e.preventDefault();
     if (!text.trim() || isLoading || isUploadingAttachment || sendDisabled) return;
-    onSendMessage(text.trim());
+    const filters = selectedScope === 'general' ? {} : {
+      ...(filename.trim() ? { filename: filename.trim() } : {}),
+      ...(section.trim() ? { section: section.trim() } : {}),
+      ...(fileType ? { file_types: [fileType] } : {}),
+    };
+    onSendMessage(text.trim(), Object.keys(filters).length ? filters : null);
   };
 
   const handleKeyDown = (e) => {
@@ -128,6 +136,29 @@ export default function ChatInput({
         disabled={isLoading || isUploadingAttachment}
         onChange={handleFileSelected}
       />
+
+      {selectedScope !== 'general' && selectedScope && <details className="mb-2 text-xs text-slate-600">
+        <summary className="w-fit cursor-pointer font-medium">
+          Retrieval filters{(filename || section || fileType) && ' · Active'}
+        </summary>
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <label className="min-w-0">Filename contains
+            <input className="mt-1 w-full rounded border border-slate-300 bg-white p-1.5" maxLength={255}
+              value={filename} onChange={event => setFilename(event.target.value)} />
+          </label>
+          <label className="min-w-0">Section contains
+            <input className="mt-1 w-full rounded border border-slate-300 bg-white p-1.5" maxLength={160}
+              value={section} onChange={event => setSection(event.target.value)} />
+          </label>
+          <label className="min-w-0">File type
+            <select className="mt-1 w-full rounded border border-slate-300 bg-white p-1.5"
+              value={fileType} onChange={event => setFileType(event.target.value)}>
+              <option value="">Any type</option><option value="pdf">PDF</option>
+              <option value="docx">DOCX</option><option value="txt">TXT</option>
+            </select>
+          </label>
+        </div>
+      </details>}
 
       {/* Compact Attachment Previews Above Input */}
       {(attachedFiles.length > 0 || isUploadingAttachment) && (

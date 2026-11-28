@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 
 // Compile JSX with the project's existing Vite toolchain; no browser or HTTP access.
 let compiler;
-let Header, Sidebar, ChatInput, ChatMessage, CodeTokens, DocumentList;
+let Header, Sidebar, ChatInput, ChatMessage, CodeTokens, DocumentList, CitationViewer, reliableBoxes;
 before(async () => {
   compiler = await createServer({
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
@@ -19,6 +19,7 @@ before(async () => {
   ChatMessage = (await compiler.ssrLoadModule('/src/components/ChatMessage.jsx')).default;
   CodeTokens = (await compiler.ssrLoadModule('/src/components/CodeTokens.jsx')).default;
   DocumentList = (await compiler.ssrLoadModule('/src/components/DocumentList.jsx')).default;
+  ({ default: CitationViewer, reliableBoxes } = await compiler.ssrLoadModule('/src/components/CitationViewer.jsx'));
 });
 after(async () => { await compiler?.close(); });
 const render = (Component, props = {}) => renderToStaticMarkup(React.createElement(Component, props));
@@ -115,4 +116,26 @@ test('generation controls have accessible labels and partial answers render as t
   assert.match(html, /&lt;marker&gt;/);
   assert.match(render(ChatMessage, { message: { role: 'assistant', content: 'Answer' }, onRegenerate() {} }), /Regenerate answer/);
   assert.match(render(ChatMessage, { message: { role: 'user', content: 'Question' } }), /Copy message/);
+});
+
+test('inline citation controls open only sources supplied with the answer', () => {
+  const html = render(ChatMessage, { message: { role: 'assistant',
+    content: 'Evidence [S1]. Unknown [S99]. `[S1]` is code.',
+    citations: [{ label: 'S1', filename: 'report.pdf', page_number: 4,
+      document_id: 'doc', chunk_id: 'chunk', section: 'Methods', quote: 'Supporting text' }] } });
+  assert.equal((html.match(/aria-label="Open source S1"/g) || []).length, 1);
+  assert.doesNotMatch(html, /aria-label="Open source S99"/);
+  assert.match(html, /<code>\[S1\]<\/code>/);
+  assert.match(html, /S1 · report\.pdf/);
+});
+
+test('PDF source viewer starts on the cited page and accepts only normalized boxes', () => {
+  const html = render(CitationViewer, { citation: { label: 'S1', filename: 'report.pdf',
+    file_type: 'pdf', document_id: 'doc', page_number: 4, quote: 'Supporting text' }, onClose() {} });
+  assert.match(html, /aria-label="Close source viewer"/);
+  assert.match(html, /aria-label="PDF page navigation"/);
+  assert.match(html, /Page 4/);
+  assert.match(html, /Supporting text/);
+  const valid = [0.1, 0.2, 0.5, 0.3];
+  assert.deepEqual(reliableBoxes({ boxes: [valid, [0.3, 0.2, 0.1, 0.4], [0, 0, 2, 0.5], 'bad'] }), [valid]);
 });

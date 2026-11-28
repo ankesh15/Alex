@@ -1,0 +1,30 @@
+{
+  "documents": [
+    {"file": "cold-chain.txt", "text": "# Cold-chain handbook\n\n## Sensor outage\n\nDuring a sensor outage, staff must preserve temperature records for 36 hours. Check the backup logger if wireless readings disappear.\n\n## Packaging\n\nApply a blue tamper seal before dispatch."},
+    {"file": "warehouse.txt", "text": "# Warehouse Handbook\n\n## Conveyor shutdown\n\nFor the QZ-42 controller, the emergency conveyor reset key is COBALT-19. The transport belt must be clear before reset. For the QZ-41 controller, the emergency conveyor reset key is AMBER-12."},
+    {"file": "returns.txt", "text": "# Returns Desk\n\n## Refunds\n\nIssue refunds to the original payment method within seven business days after approval. Keep the invoice in the dispute folder."},
+    {"file": "vehicle.txt", "text": "# Fleet Service\n\n## Cargo scanner\n\nA QZ-42 cargo scanner uses a removable lithium battery. Charge it overnight. Its service code is SAND-06."},
+    {"file": "weather.txt", "text": "# Weather Station\n\n## Precipitation measurements\n\nThe rain gauge must be emptied daily at 06:00 UTC. Record the height in millimetres. During snow, melt accumulated precipitation before reading the gauge."},
+    {"file": "access.txt", "text": "# Research laboratory\n\n## Visitors\n\nGuests must be accompanied by a staff escort beyond the reception desk. Temporary badges expire at 18:00 local time.\n\n## Equipment storage\n\nKeep spare batteries in a dry cabinet."},
+    {"file": "security.txt", "text": "# Security checklist\n\n## Guest registration\n\nVisitors are registered at reception; retain visitor logs for 30 days. Badge colour is green for contractors. Contractor badges expire after two weeks."},
+    {"file": "sprinklers.txt", "text": "# Site facilities\n\n## Fire protection\n\nInspect sprinkler pressure every Wednesday. The alarm cabinet is in the north stairwell and is opened with a silver key."},
+    {"file": "records.txt", "text": "# Archive Operations\n\n## Storage\n\nKeep environmental temperature records for 90 days for annual compliance checks. Digital record copies use a blue label."},
+    {"file": "support.txt", "text": "# Customer support\n\n## Service credits\n\nSupport reviews warranty credits on Friday. A voucher is credited to the customer account after approval. Cash refunds are available only for in-store payments."},
+    {"file": "network.txt", "text": "# Network maintenance\n\n## Outage escalation\n\nIf service is lost for more than 20 minutes, page the on-call network engineer. Maintain an incident ticket for the duration of the outage."},
+    {"file": "laboratory.txt", "text": "# Sample transport\n\n## Temperature limits\n\nStore biological reference samples at 4 degrees Celsius during transport. A technician initials the temperature record after checking the container."}
+  ],
+  "cases": [
+    {"id":"exact-code","question":"What is the emergency conveyor reset key for the QZ-42 controller?","evidence":[{"file":"warehouse.txt","quote":"COBALT-19"}],"answer_terms":["COBALT-19"]},
+    {"id":"sensor-outage","question":"For how long must staff preserve temperature records during a sensor outage?","evidence":[{"file":"cold-chain.txt","quote":"36 hours"}],"answer_terms":["36 hours"]},
+    {"id":"paraphrase-returns","question":"When and where will my money go back after my return is approved?","evidence":[{"file":"returns.txt","quote":"original payment method"}],"answer_terms":["original payment method","seven business days"]},
+    {"id":"precipitation","question":"At what time each morning do we clear the device that measures rainfall?","evidence":[{"file":"weather.txt","quote":"06:00 UTC"}],"answer_terms":["06:00 UTC"]},
+    {"id":"visitor-escort","question":"May guests go beyond the lab reception desk alone?","evidence":[{"file":"access.txt","quote":"staff escort"}],"answer_terms":["staff escort"]},
+    {"id":"multi-source","question":"What is the time limit for temporary guest badges, and how long should visitor logs be kept?","evidence":[{"file":"access.txt","quote":"18:00 local time"},{"file":"security.txt","quote":"30 days"}],"answer_terms":["18:00","30 days"]},
+    {"id":"sprinklers","question":"When is the sprinkler pressure checked?","evidence":[{"file":"sprinklers.txt","quote":"every Wednesday"}],"answer_terms":["Wednesday"]},
+    {"id":"network","question":"Who gets paged when the network has been down for over 20 minutes?","evidence":[{"file":"network.txt","quote":"on-call network engineer"}],"answer_terms":["on-call network engineer"]},
+    {"id":"different-id","question":"Which service code belongs to the QZ-42 cargo scanner?","evidence":[{"file":"vehicle.txt","quote":"SAND-06"}],"answer_terms":["SAND-06"]},
+    {"id":"archive","question":"How long do we keep the archive temperature records for yearly compliance?","evidence":[{"file":"records.txt","quote":"90 days"}],"answer_terms":["90 days"]},
+    {"id":"unknown","question":"What is the approved coffee supplier's wholesale rate?","evidence":[],"answer_terms":[]},
+    {"id":"unknown-id","question":"What is the calibration procedure for NOVA-ZZ-811?","evidence":[],"answer_terms":[]}
+  ]
+}

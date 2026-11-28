@@ -2,7 +2,9 @@ import uuid
 import json
 import logging
 import shutil
+import math
 from pathlib import Path
+import pymupdf
 from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Form, Query, HTTPException, status, Depends, Response
 from sqlalchemy.exc import IntegrityError
@@ -111,6 +113,52 @@ def retry_document(document_id: str, db: Session = Depends(get_db),
     raise HTTPException(409, "Only failed documents can be retried.")
 
 
+@router.post("/{document_id}/reindex", response_model=DocumentResponse, status_code=status.HTTP_202_ACCEPTED)
+def reindex_document(document_id: str, db: Session = Depends(get_db),
+                     user: AuthContext = Depends(get_current_user)):
+    document = owned_document(db, document_id, user.user_id, lock=True)
+    if document.status != "READY":
+        raise HTTPException(409, "Only ready documents can be re-indexed.")
+    if document.reindex_status in {"PENDING", "PROCESSING"}:
+        return document
+    path = safe_file_path(document.stored_filename)
+    if path is None or not path.is_file():
+        raise HTTPException(409, "The original document is unavailable for re-indexing.")
+    document.reindex_status = "PENDING"
+    document.processing_progress = document.processing_attempts = 0
+    document.processing_lease = document.processing_lease_until = None
+    document.error_message = None
+    db.flush()
+    response = DocumentResponse.model_validate(document)
+    db.commit()
+    return response
+
+
+@router.get("/{document_id}/pages/{page_number}", response_class=Response)
+def pdf_page(document_id: str, page_number: int, db: Session = Depends(get_db),
+             user: AuthContext = Depends(get_current_user)):
+    document = owned_document(db, document_id, user.user_id)
+    if document.status != "READY" or document.file_type != "pdf" or page_number < 1:
+        raise HTTPException(404, "PDF page not found.")
+    path = safe_file_path(document.stored_filename)
+    if path is None or not path.is_file():
+        raise HTTPException(404, "PDF page not found.")
+    db.commit()
+    try:
+        with pymupdf.open(path) as pdf:
+            if page_number > len(pdf):
+                raise HTTPException(404, "PDF page not found.")
+            page = pdf[page_number - 1]
+            largest = max(page.rect.width, page.rect.height)
+            if largest <= 0 or not math.isfinite(largest):
+                raise ValueError("Invalid page dimensions")
+            scale = min(2.0, 1600 / largest)
+            image = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False, annots=False).tobytes("png")
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(422, "The PDF page could not be displayed.") from exc
+    return Response(image, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("", response_model=DocumentListResponse)
 def list_documents(
     chat_id: Optional[str] = Query(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
@@ -151,6 +199,9 @@ def get_document(document_id: str, db: Session = Depends(get_db),
         file_size=doc.file_size,
         status=doc.status,
         processing_progress=doc.processing_progress,
+        index_version=doc.index_version,
+        reindex_status=doc.reindex_status,
+        source_metadata=doc.source_metadata,
         error_message=doc.error_message,
         created_at=doc.created_at,
         updated_at=doc.updated_at,

@@ -1,6 +1,6 @@
 import uuid
 import datetime
-from sqlalchemy import Column, String, Text, Integer, DateTime, ForeignKey, ForeignKeyConstraint, Index, func, text
+from sqlalchemy import Column, String, Text, Integer, DateTime, ForeignKey, ForeignKeyConstraint, Index, JSON, func, text
 from sqlalchemy.orm import relationship
 from app.core.db import Base
 
@@ -13,6 +13,8 @@ class Document(Base):
         Index("uq_documents_owner_content", "user_id", func.coalesce(text("chat_id"), ""), "content_sha256",
               unique=True, postgresql_where=text("content_sha256 IS NOT NULL AND status <> 'DELETING'"),
               sqlite_where=text("content_sha256 IS NOT NULL AND status <> 'DELETING'")),
+        Index("ix_documents_ready_owner_chat", "user_id", "chat_id", "id",
+              postgresql_where=text("status = 'READY'")).ddl_if(dialect="postgresql"),
     )
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), index=True)
@@ -29,6 +31,11 @@ class Document(Base):
     processing_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     processing_lease = Column(String(36), nullable=True)
     processing_lease_until = Column(DateTime(timezone=True), nullable=True)
+    index_version = Column(Integer, nullable=False, default=0, server_default="0")
+    index_fingerprint = Column(String(64), nullable=True)
+    index_model = Column(String(255), nullable=True)
+    source_metadata = Column(JSON, nullable=True)
+    reindex_status = Column(String(20), nullable=True)
 
     # JSON-encoded array of extracted pages: [{"text": "...", "page_number": int|None}]
     extracted_text = Column(Text, nullable=True)

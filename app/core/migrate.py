@@ -118,6 +118,29 @@ def migrate_phase1(db_engine: Engine = engine) -> None:
                                        "WHERE content_sha256 IS NOT NULL AND status <> 'DELETING'")
 
 
+def migrate_phase2(db_engine: Engine = engine) -> None:
+    migrate_phase1(db_engine)
+    with _migration_connection(db_engine) as connection:
+        if connection.dialect.name == "postgresql":
+            path = Path(__file__).resolve().parents[2] / "migrations" / "005_research_retrieval.sql"
+            connection.exec_driver_sql(path.read_text(encoding="utf-8"))
+            return
+        for table, definitions in {
+            "documents": {"index_version": "INTEGER NOT NULL DEFAULT 0", "index_fingerprint": "VARCHAR(64)",
+                          "index_model": "VARCHAR(255)", "source_metadata": "JSON", "reindex_status": "VARCHAR(20)"},
+            "document_chunks": {"section": "VARCHAR(1024)", "location": "JSON",
+                                "index_version": "INTEGER NOT NULL DEFAULT 0"},
+            "conversation_turns": {"retrieval_filters": "JSON", "retrieval_filter_key": "VARCHAR(64)"},
+        }.items():
+            inspector = inspect(connection)
+            if not inspector.has_table(table):
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, definition in definitions.items():
+                if name not in existing:
+                    connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
 if __name__ == "__main__":
-    migrate_phase1()
+    migrate_phase2()
     print("ALEX database migrations applied successfully.")

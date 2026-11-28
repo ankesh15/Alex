@@ -42,8 +42,33 @@ const components = {
   </div>,
 };
 
-export default React.memo(function MessageContent({ content }) {
+function remarkSourceLinks({ labels }) {
+  const visit = node => {
+    if (!node.children || ['link', 'linkReference', 'code', 'inlineCode'].includes(node.type)) return;
+    node.children = node.children.flatMap(child => {
+      if (child.type !== 'text') { visit(child); return [child]; }
+      return child.value.split(/(\[S\d+\])/g).filter(Boolean).map(part => {
+        const label = part.slice(1, -1);
+        return /^\[S\d+\]$/.test(part) && labels.has(label)
+          ? { type: 'link', url: `#alex-source-${label}`, children: [{ type: 'text', value: label }] }
+          : { type: 'text', value: part };
+      });
+    });
+  };
+  return visit;
+}
+
+export default React.memo(function MessageContent({ content, citations = [], onCitation }) {
+  const sources = new Map((citations || []).filter(citation => citation.label).map(citation => [citation.label, citation]));
+  const plugins = sources.size ? [remarkGfm, [remarkSourceLinks, { labels: new Set(sources.keys()) }]] : [remarkGfm];
+  const renderer = { ...components, a: props => {
+    const label = props.href?.match(/^#alex-source-(S\d+)$/)?.[1];
+    if (sources.has(label)) return <button type="button" aria-label={`Open source ${label}`}
+      className="mx-0.5 inline rounded border border-sky-200 bg-sky-50 px-1.5 text-xs font-semibold text-sky-800"
+      onClick={() => onCitation(sources.get(label))}>{label}</button>;
+    return <components.a {...props} />;
+  } };
   return <div className="message-content">
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={safeUrl}>{content}</ReactMarkdown>
+    <ReactMarkdown remarkPlugins={plugins} components={renderer} urlTransform={safeUrl}>{content}</ReactMarkdown>
   </div>;
 });
