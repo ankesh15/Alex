@@ -3,16 +3,15 @@ import base64
 import json
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from fastapi import HTTPException
 from sqlalchemy import or_, and_
 from sqlalchemy.orm import Session
-from app.config import settings
 from app.models.conversation import Conversation, ConversationTurn
 from app.models.document import Document
-from app.models.document_chunk import DocumentChunk
 from app.models.audit_log import AgentAuditLog
-from app.services.authorization import owned_conversation
+from app.models.workspace import WorkspaceConversation
+from app.services.authorization import owned_conversation, owned_workspace, workspace_chat_ids
+from app.services.document_storage import cleanup_document_files, stage_document_deletion
 
 
 def summary(conversation: Conversation) -> dict:
@@ -39,27 +38,37 @@ def decode_cursor(cursor: str) -> tuple[datetime, str]:
         if updated.tzinfo is None:
             raise ValueError()
         return updated.astimezone(timezone.utc), data[1]
-    except (ValueError, TypeError, UnicodeError):
+    except (ValueError, TypeError, OverflowError):
         raise HTTPException(status_code=422, detail="Invalid conversation cursor.") from None
 
 
 class ConversationService:
     @staticmethod
-    def create(db: Session, user_id: str, title: str | None = None) -> dict:
+    def create(db: Session, user_id: str, title: str | None = None, workspace_id: str | None = None) -> dict:
         if not user_id:
             raise HTTPException(status_code=401, detail="Authentication required.")
         conversation = Conversation(id=str(uuid.uuid4()), user_id=user_id,
                                     title=title or "New chat", title_is_custom=title is not None)
         db.add(conversation)
+        if workspace_id:
+            owned_workspace(db, workspace_id, user_id, lock=True)
+            db.flush()
+            db.add(WorkspaceConversation(chat_id=conversation.id, user_id=user_id, workspace_id=workspace_id))
         db.commit()
         db.refresh(conversation)
         return summary(conversation)
 
     @staticmethod
-    def list(db: Session, user_id: str, limit: int, cursor: str | None) -> dict:
+    def list(db: Session, user_id: str, limit: int, cursor: str | None, workspace_id: str | None = None) -> dict:
         if not user_id:
             raise HTTPException(status_code=401, detail="Authentication required.")
         query = db.query(Conversation).filter(Conversation.user_id == user_id, Conversation.deleted_at.is_(None))
+        if workspace_id:
+            owned_workspace(db, workspace_id, user_id)
+            query = query.filter(Conversation.id.in_(workspace_chat_ids(workspace_id, user_id)))
+        else:
+            query = query.filter(~db.query(WorkspaceConversation).filter(
+                WorkspaceConversation.chat_id == Conversation.id).exists())
         if cursor:
             updated, identifier = decode_cursor(cursor)
             query = query.filter(or_(Conversation.updated_at < updated,
@@ -101,7 +110,8 @@ class ConversationService:
         return {"chat_id": chat_id, "turns": [
             {"id": turn.id, "turn_number": turn.turn_number, "scope": turn.scope,
              "question": turn.question, "answer": turn.answer, "citations": turn.citations,
-             "token_usage": turn.token_usage, "status": turn.status, "created_at": turn.created_at}
+             "answer_version": turn.stream_request_id, "token_usage": turn.token_usage,
+             "status": turn.status, "created_at": turn.created_at}
             for turn in reversed(page)
         ], "next_before_turn": page[-1].turn_number if len(rows) > limit else None, "through_turn": upper}
 
@@ -111,16 +121,17 @@ class ConversationService:
         history = cls.history(db, user_id, chat_id, limit, before_turn, through_turn)
         messages = []
         for turn in history.pop("turns"):
-            common = {"turn_number": turn["turn_number"], "scope": turn["scope"], "created_at": turn["created_at"]}
+            common = {"turn_id": turn["id"], "turn_number": turn["turn_number"],
+                      "scope": turn["scope"], "created_at": turn["created_at"]}
             messages.extend([
                 {**common, "id": f"{turn['id']}:user", "role": "user", "content": turn["question"]},
                 {**common, "id": f"{turn['id']}:assistant", "role": "assistant", "content": turn["answer"],
-                 "citations": turn["citations"], "tokenUsage": turn["token_usage"]},
+                 "answer_version": turn["answer_version"], "citations": turn["citations"], "tokenUsage": turn["token_usage"]},
             ])
         return {**history, "messages": messages}
 
-    @classmethod
-    def delete(cls, db: Session, user_id: str, chat_id: str) -> dict:
+    @staticmethod
+    def stage_deletion(db: Session, user_id: str, chat_id: str) -> None:
         conversation = owned_conversation(db, chat_id, user_id, include_deleted=True, lock=True)
         if conversation.deleted_at is None:
             now = datetime.now(timezone.utc)
@@ -132,33 +143,14 @@ class ConversationService:
                 conversation_id=chat_id, user_id=user_id).delete(synchronize_session=False)
             db.query(AgentAuditLog).filter_by(chat_id=chat_id, user_id=user_id).update(
                 {"input_data": None, "output_result": None}, synchronize_session=False)
-            documents = db.query(Document).filter_by(chat_id=chat_id, user_id=user_id).all()
-            for document in documents:
-                db.query(DocumentChunk).filter_by(document_id=document.id).delete(synchronize_session=False)
-                document.status = "DELETING"
-                document.extracted_text = None
-                document.error_message = None
-                document.filename = "Deleted document"
-            db.commit()
-        # Storage is not transactional. Keep DELETING metadata for retry on disk failure.
-        pending = cls.cleanup_documents(db, user_id, chat_id)
-        return {"id": chat_id, "status": "deleted", "cleanup_pending": pending}
+            documents = (db.query(Document).filter_by(chat_id=chat_id, user_id=user_id)
+                         .order_by(Document.id).with_for_update().all())
+            stage_document_deletion(db, documents)
 
-    @staticmethod
-    def cleanup_documents(db: Session, user_id: str, chat_id: str) -> int:
-        documents = db.query(Document).filter_by(chat_id=chat_id, user_id=user_id, status="DELETING").all()
-        storage = Path(settings.STORAGE_DIR).resolve()
-        pending = 0
-        for document in documents:
-            path = (storage / document.stored_filename).resolve()
-            if path == storage or storage not in path.parents:
-                pending += 1
-                continue
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pending += 1
-                continue
-            db.delete(document)
+    @classmethod
+    def delete(cls, db: Session, user_id: str, chat_id: str) -> dict:
+        cls.stage_deletion(db, user_id, chat_id)
         db.commit()
-        return pending
+        # Storage is not transactional. Keep DELETING metadata for retry on disk failure.
+        pending = cleanup_document_files(db, db.query(Document).filter_by(chat_id=chat_id, user_id=user_id))
+        return {"id": chat_id, "status": "deleted", "cleanup_pending": pending}

@@ -17,5 +17,5 @@ export function scrollAdjustment(previous, next, followLatest) {
   if (previous.first !== next.first && previous.last === next.last) {
     return { top: previous.scrollTop + next.scrollHeight - previous.scrollHeight, newMessages: false };
   }
-  return { top: null, newMessages: previous.last !== next.last };
+  return { top: null, newMessages: previous.last !== next.last || next.tailLength > previous.tailLength };
 }

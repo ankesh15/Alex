@@ -1,6 +1,7 @@
 """Exercise real sessions/CSRF/authorization; never override the authentication dependency."""
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+from contextlib import contextmanager
 import hashlib
 import uuid
 import pytest
@@ -16,12 +17,13 @@ from app.config import settings, Settings
 from app.core.db import Base
 from app.core.auth import COOKIE_NAME, token_hash
 from app.core.passwords import hash_password, verify_password
-from app.core.migrate import migrate_memory, migrate_history as migrate_auth
+from app.core.migrate import migrate_memory, migrate_phase2 as migrate_auth
 from app.models.user import User, UserSession, AuthRateLimit
 from app.models.document import Document
 from app.models.conversation import Conversation, ConversationTurn
 from app.services.conversation_memory import ConversationMemory
 from app.services.embedding_service import EmbeddingService
+from app.services.document_ingestion import process_next
 from app.services.vector_store import VectorStoreService
 
 pytestmark = pytest.mark.real_auth
@@ -47,11 +49,13 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(EmbeddingService, "embed_text", lambda text: vector)
     monkeypatch.setattr(EmbeddingService, "embed_texts", lambda texts: [vector for text in texts])
     llm = MagicMock()
-    llm.invoke.return_value = AIMessage(content="Grounded test answer", usage_metadata={"input_tokens": 2, "output_tokens": 2, "total_tokens": 4})
-    with patch("app.core.llm.get_llm", return_value=llm):
+    llm.invoke.return_value = AIMessage(content="Grounded test answer [S1]", usage_metadata={"input_tokens": 2, "output_tokens": 2, "total_tokens": 4})
+    monkeypatch.setattr("app.core.llm.get_llm", lambda *args, **kwargs: llm)
+    try:
         yield factory, llm
-    app.dependency_overrides.clear()
-    engine.dispose()
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
 
 
 def signup(email="alice@example.test"):
@@ -65,7 +69,10 @@ def signup(email="alice@example.test"):
 def upload(client, chat_id="alice-chat"):
     result = client.post("/api/v1/documents/upload", data={"chat_id": chat_id},
                          files={"file": ("private.txt", b"Alice's private document content", "text/plain")})
-    assert result.status_code == 201, result.text
+    assert result.status_code in (200, 201), result.text
+    if result.status_code == 201:
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            assert process_next(sessionmaker(bind=db.get_bind()))
     return result.json()["id"]
 
 
@@ -171,6 +178,21 @@ def test_session_bound_csrf_token_from_another_user_is_rejected(env):
     bob, b = signup("bob@example.test")
     bob.headers["X-CSRF-Token"] = a["csrf_token"]
     assert bob.post("/api/v1/chat/general", json={"question": "Hello"}).status_code == 403
+
+
+def test_workspace_reads_reject_token_from_a_previous_browser_session(env):
+    _, old_session = signup()
+    client, _ = signup("bob@example.test")
+    document_id = upload(client, "bob-chat")
+
+    for path in ("/conversations", "/conversations/bob-chat/messages", f"/documents/{document_id}"):
+        assert client.get(f"/api/v1{path}").status_code == 200
+        response = client.get(f"/api/v1{path}", headers={"X-CSRF-Token": old_session["csrf_token"]})
+        assert response.status_code == 401
+        assert "private.txt" not in response.text
+
+    client.headers.pop("X-CSRF-Token")
+    assert client.get("/api/v1/auth/me").status_code == 200
 
 
 def test_cross_user_documents_chats_uploads_and_history_are_inaccessible(env):
@@ -358,12 +380,12 @@ def test_startup_rejects_unmigrated_ownership_schema(tmp_path, monkeypatch):
 
 
 def test_storage_path_rejects_sibling_prefix_and_symlink_escape(env, tmp_path):
-    from app.api.v1.endpoints.documents import _safe_file_path
+    from app.services.document_storage import safe_file_path
     storage = tmp_path / "uploads"
     storage.mkdir()
     sibling = tmp_path / "uploads-other"
     sibling.mkdir()
     (sibling / "private.txt").write_text("private")
-    assert _safe_file_path("../uploads-other/private.txt") is None
+    assert safe_file_path("../uploads-other/private.txt") is None
     (storage / "escape.txt").symlink_to(sibling / "private.txt")
-    assert _safe_file_path("escape.txt") is None
+    assert safe_file_path("escape.txt") is None

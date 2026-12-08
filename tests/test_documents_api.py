@@ -1,6 +1,6 @@
 from app.models.user import User
 import io
-import fitz
+import pymupdf
 import docx
 import pytest
 from sqlalchemy import create_engine
@@ -11,6 +11,7 @@ from app.core.db import Base
 from app.models.document import Document  # noqa: F401
 from app.api.main import app
 from app.api.v1.endpoints.documents import get_db
+from app.services.document_ingestion import process_next
 
 # Configure shared in-memory SQLite for API tests across threads
 SQLALCHEMY_DATABASE_URL = "sqlite:///:memory:"
@@ -45,7 +46,7 @@ client = TestClient(app)
 
 
 def test_upload_pdf_success():
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((50, 50), "Sample PDF content for API test")
     pdf_bytes = doc.tobytes()
@@ -59,10 +60,11 @@ def test_upload_pdf_success():
     data = response.json()
     assert data["filename"] == "test_sample.pdf"
     assert data["file_type"] == "pdf"
-    assert data["status"] == "READY"
+    assert data["status"] == "PENDING" and data["processing_progress"] == 0
     assert "id" in data
 
     doc_id = data["id"]
+    assert process_next(TestingSessionLocal)
 
     # Test GET Detail
     detail_res = client.get(f"/api/v1/documents/{doc_id}")
@@ -70,6 +72,7 @@ def test_upload_pdf_success():
     detail_data = detail_res.json()
     assert detail_data["id"] == doc_id
     assert detail_data["page_count"] == 1
+    assert detail_data["status"] == "READY" and detail_data["processing_progress"] == 100
 
     # Test GET List
     list_res = client.get("/api/v1/documents")
@@ -102,7 +105,9 @@ def test_upload_docx_success():
     data = response.json()
     assert data["filename"] == "test_sample.docx"
     assert data["file_type"] == "docx"
-    assert data["status"] == "READY"
+    assert data["status"] == "PENDING"
+    assert process_next(TestingSessionLocal)
+    assert client.get(f'/api/v1/documents/{data["id"]}').json()["status"] == "READY"
 
     # Cleanup
     doc_id = data["id"]
@@ -119,7 +124,9 @@ def test_upload_txt_success():
     data = response.json()
     assert data["filename"] == "notes.txt"
     assert data["file_type"] == "txt"
-    assert data["status"] == "READY"
+    assert data["status"] == "PENDING"
+    assert process_next(TestingSessionLocal)
+    assert client.get(f'/api/v1/documents/{data["id"]}').json()["status"] == "READY"
 
     # Cleanup
     doc_id = data["id"]
@@ -132,7 +139,7 @@ def test_upload_unsupported_extension():
         files={"file": ("image.png", b"fake png data", "image/png")}
     )
     assert response.status_code == 400
-    assert "Unsupported file extension" in response.json()["detail"]
+    assert "PDF, DOCX, or TXT" in response.json()["detail"]
 
 
 def test_upload_empty_file():
@@ -152,7 +159,7 @@ def test_upload_oversized_file():
         files={"file": ("large.txt", oversized_bytes, "text/plain")}
     )
     assert response.status_code == 413
-    assert "exceeds maximum limit" in response.json()["detail"]
+    assert "size limit" in response.json()["detail"]
 
 
 def test_get_nonexistent_document():

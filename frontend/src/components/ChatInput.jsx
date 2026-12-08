@@ -1,327 +1,166 @@
 import React, { useState, useRef, useEffect, useId } from 'react';
-import { ArrowUp, Loader2, Globe, Library, FileText, ChevronDown, Plus, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, FileText, Globe, Library, Loader2, Paperclip, SlidersHorizontal, Square, Telescope, X } from 'lucide-react';
+import { Button } from './ui';
 
-export default function ChatInput({
-  onSendMessage,
-  isLoading,
-  documents = [],
-  selectedScope,
-  onScopeChange,
-  onAttachFile,
-  attachedFiles = [],
-  onRemoveAttachment,
-  isUploadingAttachment = false,
-}) {
-  const [text, setText] = useState('');
+const modes = [
+  { id: 'general', label: 'General Chat', detail: 'Ask and explore any topic', Icon: Globe },
+  { id: 'all', label: 'Document Research', detail: 'Search your indexed documents', Icon: Library },
+  { id: 'deep', label: 'Deep Research', detail: 'Investigate and write a cited report', Icon: Telescope },
+];
+
+export default function ChatInput({ onSendMessage, inputRef, text = '', onTextChange, sendDisabled = false, isLoading,
+  onStopGeneration, documents = [], selectedScope = 'general', onScopeChange, deepAvailable = false,
+  onAttachFile, attachedFiles = [], onRemoveAttachment, isUploadingAttachment = false }) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const textareaRef = useRef(null);
-  const dropdownRef = useRef(null);
-  const fileInputRef = useRef(null);
-  const scopeButtonRef = useRef(null);
+  const [showFilters, setShowFilters] = useState(false);
+  const [filename, setFilename] = useState('');
+  const [section, setSection] = useState('');
+  const [fileType, setFileType] = useState('');
+  const [includeWeb, setIncludeWeb] = useState(false);
+  const ownInput = useRef(null);
+  const textareaRef = inputRef || ownInput;
+  const menu = useRef(null);
+  const modeButton = useRef(null);
+  const fileInput = useRef(null);
   const scopeId = useId();
+  const filtersId = useId();
+  const ready = documents.filter(item => item.status === 'READY');
+  const mode = modes.find(item => item.id === selectedScope);
+  const label = mode?.label || ready.find(item => item.id === selectedScope)?.filename || 'Selected document';
+  const ModeIcon = mode?.Icon || FileText;
+  const filtered = Boolean(filename.trim() || section.trim() || fileType);
+  const inResearch = selectedScope !== 'general';
+  const deep = selectedScope === 'deep';
+  const objectiveTooLong = deep && text.trim().length > 3500;
+  const disabled = isLoading || isUploadingAttachment || sendDisabled;
 
-  const readyDocs = documents.filter((d) => d.status === 'READY');
-
-  // Close dropdown on outside click
   useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
-        setDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    if (!deep) setIncludeWeb(false);
+  }, [deep]);
 
-  // Auto-resize textarea height
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const dismiss = event => { if (!menu.current?.contains(event.target)) setDropdownOpen(false); };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [dropdownOpen]);
+
   useEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
     const resize = () => {
       textarea.style.height = 'auto';
       const height = textarea.scrollHeight;
-      textarea.style.height = `${Math.min(height, 180)}px`;
-      textarea.style.overflowY = height > 180 ? 'auto' : 'hidden';
+      textarea.style.height = `${Math.min(height, 176)}px`;
+      textarea.style.overflowY = height > 176 ? 'auto' : 'hidden';
     };
     resize();
-    let previousWidth = textarea.clientWidth;
+    let width = textarea.clientWidth;
     const observer = new ResizeObserver(() => {
-      if (textarea.clientWidth !== previousWidth) {
-        previousWidth = textarea.clientWidth;
-        resize();
-      }
+      if (width !== textarea.clientWidth) { width = textarea.clientWidth; resize(); }
     });
     observer.observe(textarea);
     return () => observer.disconnect();
-  }, [text, selectedScope, documents, attachedFiles]);
+  }, [text, textareaRef]);
 
-  const handleSubmit = (e) => {
-    if (e) e.preventDefault();
-    if (!text.trim() || isLoading || isUploadingAttachment) return;
-    onSendMessage(text.trim());
-    setText('');
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
+  const select = id => {
+    onScopeChange(id);
+    if (id !== 'deep') setIncludeWeb(false);
+    setDropdownOpen(false);
+    modeButton.current?.focus();
+  };
+  const submit = event => {
+    event.preventDefault();
+    if (!text.trim() || objectiveTooLong || disabled) return;
+    const filters = inResearch && filtered ? {
+      ...(filename.trim() ? { filename: filename.trim() } : {}),
+      ...(section.trim() ? { section: section.trim() } : {}),
+      ...(fileType ? { file_types: [fileType] } : {}),
+    } : null;
+    onSendMessage(text.trim(), filters, deep && includeWeb);
+    setIncludeWeb(false);
   };
 
-  const handleKeyDown = (e) => {
-    if (e.nativeEvent.isComposing || e.isComposing) return;
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit();
-    }
-  };
+  let placeholder = 'Ask Alex anything…';
+  if (deep) placeholder = 'Describe your research objective…';
+  else if (selectedScope === 'all') placeholder = 'Ask about your documents…';
+  else if (!mode) placeholder = `Ask about ${label}…`;
 
-  const handleFileSelected = (e) => {
-    const file = e.target.files?.[0];
-    if (file && onAttachFile) {
-      onAttachFile(file);
-    }
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
-  };
-
-  const formatFileSize = (bytes) => {
-    if (!bytes) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
-  };
-
-  // Determine active scope label and icon
-  const getActiveScopeLabel = () => {
-    if (selectedScope === 'general') return { icon: Globe, label: 'General' };
-    if (selectedScope === 'all') return { icon: Library, label: 'All Documents' };
-    const doc = readyDocs.find((d) => d.id === selectedScope);
-    if (doc) return { icon: FileText, label: doc.filename };
-    return { icon: Globe, label: 'General' };
-  };
-
-  const activeScopeInfo = getActiveScopeLabel();
-  const ScopeIcon = activeScopeInfo.icon;
-
-  const getPlaceholder = () => {
-    if (attachedFiles.length > 0) {
-      return `Ask a question about ${attachedFiles.map((f) => f.filename).join(', ')}...`;
-    }
-    if (selectedScope === 'general') {
-      return 'Ask Alex anything...';
-    }
-    if (selectedScope === 'all') {
-      return readyDocs.length === 0
-        ? 'Attach a file or ask a general question...'
-        : 'Ask a question across all documents...';
-    }
-    return `Ask about ${activeScopeInfo.label}...`;
-  };
-
-  return (
-    <div className="w-full max-w-3xl mx-auto px-4 pt-3 pb-3 sm:pt-4 sm:pb-4">
-      {/* Hidden File Input */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".pdf,.docx,.txt"
-        className="hidden"
-        disabled={isLoading || isUploadingAttachment}
-        onChange={handleFileSelected}
-      />
-
-      {/* Compact Attachment Previews Above Input */}
-      {(attachedFiles.length > 0 || isUploadingAttachment) && (
-        <div className="mb-2 flex max-h-28 overflow-y-auto flex-wrap gap-2 items-center">
-          {attachedFiles.map((file) => (
-            <div
-              key={file.id || file.filename}
-              className="inline-flex max-w-full min-w-0 items-center space-x-2 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors"
-            >
-              <FileText className="w-4 h-4 text-slate-600 shrink-0" />
-              <div className="min-w-0 max-w-[180px]">
-                <div className="font-medium text-slate-900 truncate" title={file.filename}>
-                  {file.filename}
-                </div>
-                <div className="text-xs text-slate-500">
-                  {file.file_type?.toUpperCase() || 'FILE'} • {formatFileSize(file.file_size)}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onRemoveAttachment(file.id)}
-                className="text-slate-500 hover:text-slate-700 p-2 rounded transition-colors ml-1"
-                title="Remove attachment"
-                aria-label={`Remove attachment ${file.filename}`}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
-
-          {isUploadingAttachment && (
-            <div role="status" className="inline-flex items-center space-x-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs text-slate-500">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-600" />
-              <span>Attaching file...</span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Main Rounded Input Box */}
-      <div className="relative bg-white border border-slate-300 hover:border-slate-400 focus-within:border-sky-500 focus-within:ring-2 focus-within:ring-sky-100 rounded-2xl shadow-sm transition-colors p-2.5">
-        <div className="flex items-start space-x-2">
-          {/* ChatGPT-style '+' Attachment Button */}
-          <button
-            type="button"
-            disabled={isLoading || isUploadingAttachment}
-            onClick={() => fileInputRef.current?.click()}
-            className="p-2.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-full transition-colors mt-0.5 shrink-0"
-            title="Attach a document (PDF, DOCX, TXT)"
-            aria-label="Attach a document (PDF, DOCX, TXT)"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-
-          {/* Textarea */}
-          <textarea
-            ref={textareaRef}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={getPlaceholder()}
-            aria-label="Message Alex"
-            rows={1}
-            disabled={isLoading}
-            className="w-full text-sm text-slate-900 placeholder:text-slate-500 bg-transparent resize-none focus:outline-none max-h-44 leading-relaxed pr-2 pl-1 py-2"
-          />
-        </div>
-
-        {/* Bottom Bar: Scope Selector on Left, Send Button on Right */}
-        <div className="flex items-center justify-between pt-2 mt-1 border-t border-slate-100 pl-1">
-          {/* Scope Selector Control */}
-          <div className="relative min-w-0" ref={dropdownRef} onKeyDown={event => {
-            if (event.key === 'Escape' && dropdownOpen) {
-              event.preventDefault(); setDropdownOpen(false); scopeButtonRef.current?.focus();
-            }
+  return <form className="composer-wrap" onSubmit={submit}>
+    <input ref={fileInput} type="file" accept=".pdf,.docx,.txt" tabIndex={-1} className="hidden"
+      disabled={disabled} onChange={event => {
+        if (event.target.files?.[0]) onAttachFile?.(event.target.files[0]);
+        event.target.value = '';
+      }} />
+    <div className="composer">
+      {(attachedFiles.length > 0 || isUploadingAttachment) && <ul className="composer-files" aria-label="Attachments">
+        {attachedFiles.map(file => <li key={file.id}>
+          <FileText size={15} aria-hidden="true" /><span title={file.filename}>{file.filename}</span>
+          {file.status && file.status !== 'READY' && <small>{
+            file.status === 'PROCESSING' && Number.isFinite(file.processing_progress)
+              ? `Indexing ${file.processing_progress}%`
+              : file.status.toLowerCase()
+          }</small>}
+          <Button size="icon-sm" variant="ghost" aria-label={`Remove attachment ${file.filename}`} onClick={() => onRemoveAttachment(file.id)}><X size={14} /></Button>
+        </li>)}
+        {isUploadingAttachment && <li role="status"><Loader2 size={14} className="animate-spin" />Uploading…</li>}
+      </ul>}
+      <textarea ref={textareaRef} rows={1} value={text} onChange={event => onTextChange(event.target.value)} placeholder={placeholder}
+        aria-label="Message Alex" aria-invalid={objectiveTooLong || undefined} maxLength={12000}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !event.isComposing) submit(event);
+        }} />
+      {objectiveTooLong && <p className="composer-warning" role="alert">Use 3,500 characters or fewer for a research objective.</p>}
+      {inResearch && showFilters && <fieldset className="composer-filters" id={filtersId} disabled={disabled}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+          }
+        }}>
+        <legend className="sr-only">Retrieval filters</legend>
+        <label>Filename<input className="ui-input" maxLength={255} value={filename} onChange={event => setFilename(event.target.value)} /></label>
+        <label>Section<input className="ui-input" maxLength={120} value={section} onChange={event => setSection(event.target.value)} /></label>
+        <label>File type<select className="ui-input" value={fileType} onChange={event => setFileType(event.target.value)}>
+          <option value="">Any type</option><option value="pdf">PDF</option><option value="docx">DOCX</option><option value="txt">TXT</option>
+        </select></label>
+      </fieldset>}
+      <div className="composer-toolbar">
+        <div className="composer-controls">
+          <Button variant="outline" size="icon-sm" disabled={disabled} aria-label="Attach a document (PDF, DOCX, TXT)" title="Attach a document"
+            onClick={() => fileInput.current?.click()}><Paperclip size={17} /></Button>
+          <div ref={menu} className="mode-menu" onKeyDown={event => {
+            if (event.key === 'Escape' && dropdownOpen) { event.preventDefault(); setDropdownOpen(false); modeButton.current?.focus(); }
           }}>
-            <button
-              ref={scopeButtonRef}
-              type="button"
-              aria-expanded={dropdownOpen}
-              aria-controls={dropdownOpen ? scopeId : undefined}
-              aria-label={`Answer scope: ${activeScopeInfo.label}`}
-              disabled={isLoading}
-              onClick={() => setDropdownOpen(!dropdownOpen)}
-              className="inline-flex min-h-10 items-center space-x-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 px-3 py-2 rounded-lg transition-colors"
-            >
-              <ScopeIcon className="w-3.5 h-3.5 text-slate-500" />
-              <span className="max-w-[150px] truncate">{activeScopeInfo.label}</span>
-              <ChevronDown className="w-3 h-3 text-slate-500" />
-            </button>
-
-            {/* Scope Dropdown Menu */}
-            {dropdownOpen && (
-              <div id={scopeId} role="group" aria-label="Answer scope" className="absolute bottom-full mb-2 left-0 w-64 max-w-[calc(100vw-4rem)] max-h-72 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 z-50 text-sm">
-                <div className="px-3 py-1 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                  Context Scope
-                </div>
-
-                {/* General Option */}
-                <button
-                  type="button"
-                  aria-pressed={selectedScope === 'general'}
-                  onClick={() => {
-                    onScopeChange('general');
-                    setDropdownOpen(false);
-                  }}
-                  className={`w-full text-left px-3 py-2 flex items-start space-x-2 hover:bg-slate-50 transition-colors ${
-                    selectedScope === 'general' ? 'bg-slate-50 font-medium text-slate-900' : 'text-slate-700'
-                  }`}
-                >
-                  <Globe className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
-                  <div>
-                    <div className="font-medium">General</div>
-                    <div className="text-xs text-slate-500">Gemini chat • No documents / no citations</div>
-                  </div>
-                </button>
-
-                {/* All Documents Option */}
-                <button
-                  type="button"
-                  aria-pressed={selectedScope === 'all'}
-                  onClick={() => {
-                    onScopeChange('all');
-                    setDropdownOpen(false);
-                  }}
-                  className={`w-full text-left px-3 py-2 flex items-start space-x-2 hover:bg-slate-50 transition-colors ${
-                    selectedScope === 'all' ? 'bg-slate-50 font-medium text-slate-900' : 'text-slate-700'
-                  }`}
-                >
-                  <Library className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
-                  <div>
-                    <div className="font-medium">All Chat Documents ({readyDocs.length})</div>
-                    <div className="text-xs text-slate-500">RAG search across current chat's files</div>
-                  </div>
-                </button>
-
-                {/* Specific Ready Documents */}
-                {readyDocs.length > 0 && (
-                  <>
-                    <div className="my-1 border-t border-slate-100" />
-                    <div className="px-3 py-1 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      Specific Document
-                    </div>
-                    {readyDocs.map((doc) => (
-                      <button
-                        key={doc.id}
-                        type="button"
-                        aria-pressed={selectedScope === doc.id}
-                        onClick={() => {
-                          onScopeChange(doc.id);
-                          setDropdownOpen(false);
-                        }}
-                        className={`w-full min-h-10 text-left px-3 py-1.5 flex items-center space-x-2 hover:bg-slate-50 transition-colors ${
-                          selectedScope === doc.id ? 'bg-slate-50 font-medium text-slate-900' : 'text-slate-700'
-                        }`}
-                      >
-                        <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span className="truncate flex-1">{doc.filename}</span>
-                      </button>
-                    ))}
-                  </>
-                )}
-              </div>
-            )}
+            <Button ref={modeButton} variant="ghost" size="sm" disabled={disabled} aria-label={`Answer scope: ${label}`}
+              className="mode-button" aria-expanded={dropdownOpen} aria-controls={dropdownOpen ? scopeId : undefined}
+              onClick={() => setDropdownOpen(value => !value)}>
+              <ModeIcon size={16} /><span>{label}</span><ChevronDown size={14} />
+            </Button>
+            {dropdownOpen && <div className="mode-popover" role="group" id={scopeId} aria-label="Answer scope">
+              {modes.map(({ id, label: name, detail, Icon }) => <button type="button" key={id} disabled={id === 'deep' && !deepAvailable}
+                aria-pressed={selectedScope === id} onClick={() => select(id)}>
+                <Icon size={17} aria-hidden="true" /> <span><strong>{name}</strong>
+                  <small>{id === 'deep' && !deepAvailable ? 'Choose a workspace first' : detail}</small></span>
+                {selectedScope === id && <Check size={15} />}
+              </button>)}
+              {ready.length > 0 && <div className="mode-documents">
+                {ready.map(item => <button key={item.id} type="button" aria-pressed={selectedScope === item.id} onClick={() => select(item.id)}>
+                  <FileText size={16} /> <span className="truncate">{item.filename}</span>{selectedScope === item.id && <Check size={15} />}
+                </button>)}
+              </div>}
+            </div>}
           </div>
-
-          {/* Right Action: Loading or Send Button */}
-          <div className="flex items-center space-x-2">
-            {isLoading && (
-              <div className="flex items-center space-x-1.5 text-xs text-slate-500 pr-1">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-600" />
-                <span className="hidden sm:inline">Alex is thinking...</span>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={isLoading || !text.trim() || isUploadingAttachment}
-              className="w-10 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 text-white disabled:text-slate-500 flex items-center justify-center transition-colors shadow-sm disabled:cursor-not-allowed"
-              title="Send message (Enter)"
-              aria-label="Send message"
-            >
-              <ArrowUp className="w-4 h-4" />
-            </button>
-          </div>
+          {inResearch && <Button variant={filtered || showFilters ? 'soft' : 'ghost'} size="icon-sm" aria-controls={showFilters ? filtersId : undefined}
+            aria-expanded={showFilters} aria-label="Retrieval filters" title="Retrieval filters" onClick={() => setShowFilters(value => !value)}><SlidersHorizontal size={16} /></Button>}
         </div>
-      </div>
-
-      {/* Subtle Disclaimer */}
-      <div className="text-xs text-center text-slate-500 mt-3 leading-5">
-        Files stay with this conversation. Alex can make mistakes; verify important answers.
+        {onStopGeneration ? <Button variant="outline" size="sm" onClick={onStopGeneration}><Square size={14} aria-hidden="true" />Stop generation</Button> :
+          <Button type="submit" size="icon" disabled={disabled || !text.trim() || objectiveTooLong}
+            title="Send message" aria-label="Send message"><ArrowUp size={20} aria-hidden="true" /></Button>}
       </div>
     </div>
-  );
+    {deep && <label className="web-preference">
+      <input type="checkbox" checked={includeWeb} disabled={disabled} onChange={event => setIncludeWeb(event.target.checked)} />
+      <span>Include public web sources<small>Search queries derived from your objective may be sent to the search provider.</small></span>
+    </label>}
+  </form>;
 }

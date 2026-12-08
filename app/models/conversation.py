@@ -35,6 +35,7 @@ class ConversationTurn(Base):
     __tablename__ = "conversation_turns"
     __table_args__ = (
         UniqueConstraint("conversation_id", "turn_number", name="uq_conversation_turn_number"),
+        Index("uq_conversation_stream_request", "conversation_id", "stream_request_id", unique=True),
         ForeignKeyConstraint(["conversation_id", "user_id"], ["conversations.id", "conversations.user_id"],
                              ondelete="CASCADE", name="fk_turn_conversation_owner"),
         Index("ix_conversation_turns_history", "conversation_id", "scope", "status", "turn_number"),
@@ -50,6 +51,10 @@ class ConversationTurn(Base):
     citations = Column(JSON, nullable=False, default=list)
     token_usage = Column(JSON, nullable=False, default=dict)
     status = Column(String(20), nullable=False)
+    stream_request_id = Column(String(36), nullable=True)
+    stream_request_hash = Column(String(64), nullable=True)
+    retrieval_filters = Column(JSON, nullable=True)
+    retrieval_filter_key = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False,
                         server_default=func.now(),
                         default=lambda: datetime.datetime.now(datetime.timezone.utc))

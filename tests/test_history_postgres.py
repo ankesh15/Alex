@@ -9,8 +9,13 @@ from sqlalchemy.orm import sessionmaker
 from app.core.db import Base
 from app.core.migrate import migrate_auth, migrate_history
 from app.models.conversation import Conversation, ConversationTurn
+from app.models.document import Document
+from app.models.document_chunk import DocumentChunk
 from app.services.conversation_memory import ConversationMemory, ConversationConflict
 from app.services.conversation_service import ConversationService
+from app.services.embedding_service import EmbeddingService
+from app.services.vector_store import VectorStoreService
+from app.config import settings
 from tests.test_memory_postgres import pg_engine  # noqa: F401
 
 
@@ -59,6 +64,45 @@ def test_history_postgres_migration_repeatable_and_pagination(pg_engine):
         assert [message["content"] for message in second["messages"] + first["messages"]] == [
             value for number in range(4) for value in [f"Question {number}", f"Answer {number}"]]
         assert second["next_before_turn"] is None
+
+
+def test_postgres_concurrent_migrations_on_fresh_schema(pg_engine):
+    schema = "concurrent_migration_" + uuid.uuid4().hex
+    with pg_engine.begin() as connection:
+        connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+    isolated = create_engine(pg_engine.url, connect_args={"options": f"-csearch_path={schema}"})
+    ready = Barrier(2)
+
+    def migrate(_):
+        ready.wait(timeout=10)
+        migrate_history(isolated)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(migrate, range(2), timeout=20))
+        assert "deleted_at" in {column["name"] for column in inspect(isolated).get_columns("conversations")}
+    finally:
+        isolated.dispose()
+
+
+def test_postgres_search_excludes_chunks_without_embeddings(pg_engine, monkeypatch):
+    with pg_engine.begin() as connection:
+        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    Base.metadata.create_all(pg_engine)
+    vector = [1.0] + [0.0] * (settings.EMBEDDING_DIMENSION - 1)
+    monkeypatch.setattr(EmbeddingService, "embed_text", lambda _: vector)
+    with sessionmaker(bind=pg_engine)() as db:
+        document = Document(user_id="test-user", filename="test.txt", stored_filename="test.txt",
+                            file_type="txt", file_size=1, status="READY")
+        db.add(document)
+        db.flush()
+        db.add(DocumentChunk(document_id=document.id, chunk_index=0, content="Unindexed", embedding=None))
+        db.commit()
+        assert VectorStoreService.search(db, "query", document_id=document.id, user_id="test-user") == []
+        db.add(DocumentChunk(document_id=document.id, chunk_index=1, content="Indexed", embedding=vector))
+        db.commit()
+        hits = VectorStoreService.search(db, "query", document_id=document.id, user_id="test-user")
+        assert [hit["content"] for hit in hits] == ["Indexed"]
 
 
 def test_postgres_delete_and_inflight_save_cannot_resurrect(pg_engine):

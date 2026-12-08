@@ -1,48 +1,59 @@
-from typing import List, Dict, Any, Optional
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+
 from app.config import settings
+from app.services.document_processor import text_blocks
 
 
 class ChunkingService:
-    """
-    Document text chunking service.
-    Uses RecursiveCharacterTextSplitter while preserving source page metadata.
-    """
-
-    @classmethod
-    def split_pages(
-        cls,
-        pages: List[Dict[str, Optional[Any]]],
-        chunk_size: Optional[int] = None,
-        chunk_overlap: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
-        c_size = chunk_size if chunk_size is not None else settings.CHUNK_SIZE
-        c_overlap = chunk_overlap if chunk_overlap is not None else settings.CHUNK_OVERLAP
-
+    @staticmethod
+    def split_pages(pages: list[dict], chunk_size: int | None = None, chunk_overlap: int | None = None) -> list[dict]:
+        size = settings.CHUNK_SIZE if chunk_size is None else chunk_size
+        overlap = settings.CHUNK_OVERLAP if chunk_overlap is None else chunk_overlap
+        if size <= 0 or not 0 <= overlap < size:
+            raise ValueError("Chunk overlap must be nonnegative and smaller than the chunk size.")
         splitter = RecursiveCharacterTextSplitter(
-            chunk_size=c_size,
-            chunk_overlap=c_overlap,
-            separators=["\n\n", "\n", " ", ""]
+            chunk_size=size, chunk_overlap=overlap, separators=["\n\n", "\n", " ", ""], add_start_index=True,
         )
-
-        chunks: List[Dict[str, Any]] = []
-        global_chunk_index = 0
-
+        chunks, headings = [], []
         for page in pages:
-            page_text = page.get("text", "") or ""
-            page_num = page.get("page_number")
-
-            if not page_text.strip():
-                continue
-
-            sub_chunks = splitter.split_text(page_text)
-            for sub_text in sub_chunks:
-                if sub_text and sub_text.strip():
-                    chunks.append({
-                        "chunk_index": global_chunk_index,
-                        "content": sub_text.strip(),
-                        "page_number": page_num
-                    })
-                    global_chunk_index += 1
-
+            if page.get("outline"):
+                headings = list(page["outline"])
+            blocks = page.get("blocks")
+            if blocks is None:
+                blocks = text_blocks(page.get("text") or "")
+            section_blocks = []
+            for block in blocks:
+                text = (block["text"] or "").replace("\x00", "").strip()
+                if not text:
+                    continue
+                level = block.get("level")
+                if level:
+                    _append_chunks(chunks, splitter, section_blocks, headings, page.get("page_number"))
+                    section_blocks = []
+                    headings = [(depth, name) for depth, name in headings if depth < level]
+                    headings.append((level, text))
+                else:
+                    section_blocks.append((text, block.get("box")))
+            _append_chunks(chunks, splitter, section_blocks, headings, page.get("page_number"))
+        if not chunks and headings and pages[-1].get("page_number") is None:
+            _append_chunks(chunks, splitter, [(headings[-1][1], None)], headings, pages[-1].get("page_number"))
         return chunks
+
+
+def _append_chunks(chunks, splitter, blocks, headings, page_number):
+    if not blocks:
+        return
+    section = " › ".join(text for _, text in headings)[:1024] or None
+    body = "\n\n".join(text for text, _ in blocks)
+    located, offset = [], 0
+    for text, box in blocks:
+        if box:
+            located.append((offset, offset + len(text), box))
+        offset += len(text) + 2
+    for split in splitter.create_documents([body]):
+        content = split.page_content
+        start = split.metadata["start_index"]
+        end = start + len(content)
+        boxes = [box for first, last, box in located if start >= 0 and start <= first and last <= end][:48]
+        chunks.append({"chunk_index": len(chunks), "content": content, "page_number": page_number,
+                       "section": section, "location": {"boxes": boxes} if boxes else None})

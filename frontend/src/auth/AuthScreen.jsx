@@ -1,49 +1,67 @@
 import React, { useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from './AuthProvider';
+import { Button } from '../components/ui';
+import { EntranceHeader, ResearchArtwork, RouteLink } from '../pages/Entrance';
 
-export default function AuthScreen() {
+export default function AuthScreen({ mode, navigate }) {
   const { authenticate } = useAuth();
-  const [mode, setMode] = useState('login');
+  const signup = mode === 'signup';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const submit = async (event) => {
+
+  const submit = async event => {
     event.preventDefault();
     if (busy) return;
-    if (mode === 'signup' && password !== confirm) { setError('Passwords do not match.'); return; }
+    if (signup && password !== confirm) { setError('Passwords do not match.'); return; }
     setBusy(true);
     setError(null);
-    try { await authenticate(mode, email, password); setPassword(''); setConfirm(''); }
+    try { await authenticate(mode, email, password); }
     catch (err) { setError(err.message); }
     finally { setBusy(false); }
   };
-  return (
-    <main className="min-h-screen bg-slate-50 flex items-center justify-center p-4 text-slate-900">
-      <section className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm" aria-labelledby="auth-title">
-        <div className="w-10 h-10 bg-slate-900 text-white rounded-xl flex items-center justify-center font-bold mb-4">A</div>
-        <p className="text-xs text-slate-500 mb-1">ALEX · Knowledge &amp; Research</p>
-        <h1 id="auth-title" className="text-2xl font-semibold tracking-tight mb-2">{mode === 'signup' ? 'Create your account' : 'Sign in to ALEX'}</h1>
-        <p className="text-sm text-slate-500 leading-6 mb-6">Your conversations, documents, and research in one place.</p>
-        <form onSubmit={submit} className="space-y-4">
-          <div><label htmlFor="auth-email" className="block text-sm mb-1">Email</label>
-            <input id="auth-email" type="email" required autoComplete="email" maxLength={254} value={email} onChange={e => setEmail(e.target.value)} disabled={busy} className="w-full border border-slate-300 rounded-lg min-h-11 p-3 focus:outline-none focus:ring-2 focus:ring-sky-500" /></div>
-          <div><label htmlFor="auth-password" className="block text-sm mb-1">Password</label>
-            <input id="auth-password" type="password" required minLength={mode === 'signup' ? 12 : 1} maxLength={128} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} disabled={busy} aria-describedby={mode === 'signup' ? 'password-help' : undefined} className="w-full border border-slate-300 rounded-lg min-h-11 p-3 focus:outline-none focus:ring-2 focus:ring-sky-500" />
-            {mode === 'signup' && <p id="password-help" className="text-xs text-slate-500 mt-1">Use at least 12 characters.</p>}</div>
-          {mode === 'signup' && <div><label htmlFor="auth-confirm" className="block text-sm mb-1">Confirm password</label>
-            <input id="auth-confirm" type="password" required autoComplete="new-password" value={confirm} onChange={e => setConfirm(e.target.value)} disabled={busy} className="w-full border border-slate-300 rounded-lg min-h-11 p-3 focus:outline-none focus:ring-2 focus:ring-sky-500" /></div>}
-          {error && <p role="alert" className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
-          <button type="submit" disabled={busy} className="w-full bg-slate-900 text-white rounded-lg min-h-11 p-3 text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2">
-            {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}{busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Sign in'}
-          </button>
+
+  return <div className="entrance auth-entrance">
+    <EntranceHeader navigate={navigate} action={<Button asChild variant="ghost"><RouteLink to="/" navigate={navigate}><ArrowLeft size={16} />Home</RouteLink></Button>} />
+    <main className="auth-layout" id="main-content">
+      <section className="auth-form-panel" aria-labelledby="auth-title">
+        <h1 id="auth-title">{signup ? 'Create your account' : 'Sign in to ALEX'}</h1>
+        <p>{signup ? 'Start a workspace for your questions and research.' : 'Return to your conversations and research workspaces.'}</p>
+        <form onSubmit={submit} className="auth-form">
+          <label htmlFor="auth-email">Email</label>
+          <input className="ui-input" id="auth-email" type="email" required autoComplete="email" maxLength={254}
+            placeholder="you@example.com" value={email} onChange={event => setEmail(event.target.value)} disabled={busy} />
+          <div className="password-label"><label htmlFor="auth-password">Password</label>
+            {signup && <span id="password-help">At least 12 characters</span>}</div>
+          <div className="password-field">
+            <input className="ui-input" id="auth-password" type={showPassword ? 'text' : 'password'} required
+              minLength={signup ? 12 : 1} maxLength={128} autoComplete={signup ? 'new-password' : 'current-password'}
+              value={password} onChange={event => setPassword(event.target.value)} disabled={busy}
+              aria-describedby={signup ? 'password-help' : undefined} />
+            <Button variant="ghost" size="icon" aria-label={showPassword ? 'Hide password' : 'Show password'}
+              onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</Button>
+          </div>
+          {signup && <>
+            <label htmlFor="auth-confirm">Confirm password</label>
+            <input className="ui-input" id="auth-confirm" type={showPassword ? 'text' : 'password'} required maxLength={128}
+              autoComplete="new-password" value={confirm} onChange={event => setConfirm(event.target.value)} disabled={busy} />
+          </>}
+          {error && <p role="alert" className="form-error">{error}</p>}
+          <Button type="submit" size="lg" className="w-full" disabled={busy}>
+            {busy ? <Loader2 size={17} className="animate-spin" /> : null}
+            {busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}
+            {!busy && <ArrowRight size={17} aria-hidden="true" />}
+          </Button>
         </form>
-        <button type="button" disabled={busy} onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setPassword(''); setConfirm(''); setError(null); }} className="mt-4 text-sm text-sky-700 underline">
-          {mode === 'login' ? 'Create an account' : 'Already have an account? Sign in'}
-        </button>
+        <p className="auth-switch">{signup ? 'Already registered?' : 'New to ALEX?'}{' '}
+          <RouteLink to={signup ? '/login' : '/register'} navigate={navigate}>{signup ? 'Sign in' : 'Create an account'}</RouteLink>
+        </p>
       </section>
+      <aside className="auth-artwork"><ResearchArtwork /></aside>
     </main>
-  );
+  </div>;
 }

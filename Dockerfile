@@ -1,29 +1,21 @@
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
 WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    APP_ENV=production PORT=8000 FASTEMBED_CACHE_PATH=/app/cache/fastembed
 
-# Prevent Python from writing pyc files to disc & buffering stdout/stderr
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    curl \
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
+COPY requirements.lock .
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.lock && pip check
 
-# Install Python packages
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY app/ ./app/
+COPY migrations/ ./migrations/
+RUN groupadd --gid 10001 alex && useradd --uid 10001 --gid alex --home-dir /app --no-create-home alex \
+    && install -d -m 0700 -o alex -g alex /app/storage/documents /app/cache/fastembed
+USER alex
 
-# Copy Project Files
-COPY . .
-
-# Create storage directory for Railway persistent volume mount
-RUN mkdir -p /app/storage/documents
-
-# Railway dynamically assigns $PORT at runtime (defaults to 8000 for local container runs)
-ENV PORT=8000
 EXPOSE 8000
-
-CMD ["sh", "-c", "uvicorn app.api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+HEALTHCHECK --interval=30s --timeout=8s --start-period=20s \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['PORT'] + '/ready', timeout=6)"
+CMD ["sh", "-c", "exec uvicorn app.api.main:app --host 0.0.0.0 --port ${PORT:-8000} --no-access-log --timeout-graceful-shutdown 10"]

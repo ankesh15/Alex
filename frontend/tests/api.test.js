@@ -5,8 +5,8 @@ import { askAlex, askAlexGeneral, clearAuthSession } from '../src/services/api.j
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; clearAuthSession(); });
 
-test('cookies and session-bound CSRF protect every mutation including uploads', async () => {
-  const { signIn, uploadDocument, fetchDocuments, signOut, clearAuthSession } = await import('../src/services/api.js');
+test('workspace reads and mutations are bound to the session that opened the tab', async () => {
+  const { signIn, uploadDocument, fetchDocuments, fetchCurrentUser, signOut, clearAuthSession } = await import('../src/services/api.js');
   clearAuthSession();
   const calls = [];
   globalThis.fetch = async (url, options) => {
@@ -18,14 +18,16 @@ test('cookies and session-bound CSRF protect every mutation including uploads', 
   await askAlexGeneral('Hello', 'chat-a');
   await uploadDocument(new Blob(['Document']), 'chat-a');
   await fetchDocuments('chat-a');
+  await fetchCurrentUser();
   await signOut();
   assert.ok(calls.every(c => c.options.credentials === 'include'));
   assert.equal(calls[0].options.headers['X-CSRF-Token'], undefined);
   assert.equal(calls[1].options.headers['X-CSRF-Token'], 'session-csrf');
   assert.equal(calls[2].options.headers['X-CSRF-Token'], 'session-csrf');
   assert.equal(calls[2].options.headers['Content-Type'], undefined);
-  assert.equal(calls[3].options.headers['X-CSRF-Token'], undefined);
-  assert.equal(calls[4].options.headers['X-CSRF-Token'], 'session-csrf');
+  assert.equal(calls[3].options.headers['X-CSRF-Token'], 'session-csrf');
+  assert.equal(calls[4].options.headers['X-CSRF-Token'], undefined);
+  assert.equal(calls[5].options.headers['X-CSRF-Token'], 'session-csrf');
 });
 
 test('an expired session clears CSRF and exposes 401 to the protected gate', async () => {
@@ -35,7 +37,7 @@ test('an expired session clears CSRF and exposes 401 to the protected gate', asy
   globalThis.fetch = async () => ({ ok: false, status: 401, json: async () => ({ detail: 'Session expired' }) });
   await assert.rejects(askAlexGeneral('Hello'), e => e.status === 401);
   globalThis.fetch = async (url, options) => {
-    assert.equal(options.headers['X-CSRF-Token'], undefined);
+    assert.equal(options.headers['X-CSRF-Token'], '');
     return { ok: true, status: 200, json: async () => ({ answer: 'test' }) };
   };
   await askAlexGeneral('Hello');
@@ -58,6 +60,22 @@ test('late 401 from an old request cannot invalidate a new login', async () => {
     return { ok: true, status: 200, json: async () => ({ answer: 'new session' }) };
   };
   await askAlexGeneral('New request');
+});
+
+test('late session restoration cannot replace credentials from a newer login', async () => {
+  const { fetchCurrentUser, signIn, fetchDocuments } = await import('../src/services/api.js');
+  let release;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith('/auth/me')) return new Promise(resolve => { release = resolve; });
+    if (url.endsWith('/auth/login')) return { ok: true, json: async () => ({ csrf_token: 'new-csrf' }) };
+    assert.equal(options.headers['X-CSRF-Token'], 'new-csrf');
+    return { ok: true, json: async () => ({ documents: [] }) };
+  };
+  const stale = fetchCurrentUser();
+  await signIn('new@example.test', 'dummy');
+  release({ ok: true, json: async () => ({ csrf_token: 'old-csrf' }) });
+  assert.equal(await stale, null);
+  await fetchDocuments();
 });
 
 test('both chat paths send the active conversation ID and retain citations', async () => {

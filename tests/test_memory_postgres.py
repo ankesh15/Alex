@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 from app.core.db import normalize_database_url
-from app.core.migrate import migrate_history as migrate_memory
+from app.core.migrate import migrate_phase2 as migrate_memory
 from app.models.conversation import Conversation, ConversationTurn
 from app.models.user import User
 from app.services.conversation_memory import ConversationMemory, ConversationConflict

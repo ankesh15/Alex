@@ -7,8 +7,15 @@ from datetime import datetime, timezone, timedelta
 import pytest
 from app.api.main import app
 from app.core.auth import AuthContext, get_current_user
+from app.config import settings
 
 TEST_USER_ID = 'test-user'
+
+
+@pytest.fixture(autouse=True)
+def disable_embedding_cache(monkeypatch):
+    # Unit and integration fixtures swap embedding models. Cache behavior is tested separately.
+    monkeypatch.setattr(settings, "EMBEDDING_CACHE_ENTRIES", 0)
 
 
 @pytest.fixture(autouse=True)

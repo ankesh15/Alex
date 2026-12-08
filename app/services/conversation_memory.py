@@ -1,6 +1,8 @@
 """Indexed, bounded memory with atomic exchange persistence and stale-write detection."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
+import json
 from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
 from sqlalchemy import update, case, and_
@@ -21,20 +23,30 @@ class MemorySnapshot:
     scope: str
     revision: int
     messages: list[BaseMessage]
+    retrieval_filters: dict | None = None
+
+
+def filter_key(filters):
+    if filters is not None:
+        return hashlib.sha256(json.dumps(filters, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return None
 
 
 class ConversationMemory:
     @staticmethod
-    def load(db: Session, chat_id: str, scope: str, *, user_id: str) -> MemorySnapshot:
+    def load(db: Session, chat_id: str, scope: str, *, user_id: str,
+             before_turn: int | None = None, filters: dict | None = None) -> MemorySnapshot:
         conversation = owned_conversation(db, chat_id, user_id, create=True)
         revision = conversation.revision
+        statuses = ("SUCCESS",) if scope == "general" else ("SUCCESS", "CLARIFICATION")
         turns = (
             db.query(ConversationTurn)
             .filter(ConversationTurn.conversation_id == chat_id,
                     ConversationTurn.user_id == user_id,
                     ConversationTurn.scope == scope,
-                    ConversationTurn.status == "SUCCESS",
-                    ConversationTurn.turn_number <= revision)
+                    ConversationTurn.retrieval_filter_key == filter_key(filters),
+                    ConversationTurn.status.in_(statuses),
+                    ConversationTurn.turn_number <= (revision if before_turn is None else before_turn - 1))
             .order_by(ConversationTurn.turn_number.desc())
             .limit(settings.MEMORY_MAX_TURNS).all()
         )
@@ -57,12 +69,14 @@ class ConversationMemory:
             messages.extend([HumanMessage(content=question), AIMessage(content=answer)])
         # Do not hold a read transaction/connection while waiting for Gemini.
         db.commit()
-        return MemorySnapshot(chat_id, user_id, scope, revision, messages)
+        return MemorySnapshot(chat_id, user_id, scope, revision, messages, filters)
 
     @staticmethod
     def save(db: Session, snapshot: MemorySnapshot, question: str, answer: str,
-             citations: list[dict[str, Any]], token_usage: dict[str, int], status: str) -> None:
-        if status not in {"SUCCESS", "NO_CONTEXT"} or not answer.strip():
+             citations: list[dict[str, Any]], token_usage: dict[str, int], status: str, *,
+             request_id: str | None = None, request_hash: str | None = None,
+             replacement_id: str | None = None) -> ConversationTurn | None:
+        if status not in {"SUCCESS", "NO_CONTEXT", "CLARIFICATION"} or not answer.strip():
             return
         try:
             result = db.execute(
@@ -77,13 +91,23 @@ class ConversationMemory:
             )
             if result.rowcount != 1:
                 raise ConversationConflict("Conversation changed while generating. Please retry your question.")
-            db.add(ConversationTurn(
-                conversation_id=snapshot.chat_id, turn_number=snapshot.revision + 1,
-                user_id=snapshot.user_id,
-                scope=snapshot.scope, question=question, answer=answer,
-                citations=citations, token_usage=token_usage, status=status,
-            ))
+            if replacement_id is None:
+                turn = ConversationTurn(conversation_id=snapshot.chat_id, user_id=snapshot.user_id,
+                                        turn_number=snapshot.revision + 1, scope=snapshot.scope, question=question)
+                db.add(turn)
+            else:
+                turn = db.query(ConversationTurn).filter_by(id=replacement_id, conversation_id=snapshot.chat_id,
+                                                            user_id=snapshot.user_id).one()
+            turn.answer = answer
+            turn.citations = citations
+            turn.token_usage = token_usage
+            turn.status = status
+            turn.stream_request_id = request_id
+            turn.stream_request_hash = request_hash
+            turn.retrieval_filters = snapshot.retrieval_filters
+            turn.retrieval_filter_key = filter_key(snapshot.retrieval_filters)
             db.commit()
+            return turn
         except Exception:
             db.rollback()
             raise

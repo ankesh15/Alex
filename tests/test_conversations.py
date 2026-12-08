@@ -14,6 +14,7 @@ from app.models.audit_log import AgentAuditLog
 from app.core.migrate import migrate_auth, migrate_history
 from app.services.conversation_memory import ConversationMemory, ConversationConflict
 from app.services.conversation_service import ConversationService
+from app.services.document_ingestion import process_next
 from app.services.rag_service import RAGService
 from app.services.vector_store import VectorStoreService
 from app.config import settings
@@ -187,7 +188,11 @@ def test_deletion_removes_messages_documents_embeddings_and_scrubs_linked_audit(
     other_document = upload(client, other)
     with env[0]() as db:
         file = Path(settings.STORAGE_DIR) / db.get(Document, document).stored_filename
-        assert db.query(AgentAuditLog).filter_by(chat_id=identifier).one().input_data is not None
+        audit = db.query(AgentAuditLog).filter_by(chat_id=identifier).one()
+        assert audit.input_data is None and audit.output_result is None
+        audit.input_data = "legacy question"
+        audit.output_result = "legacy answer"
+        db.commit()
     assert file.exists()
     result = client.delete(f'/api/v1/conversations/{identifier}')
     assert result.status_code == 200 and result.json()['cleanup_pending'] == 0
@@ -227,7 +232,7 @@ def test_failed_disk_cleanup_is_hidden_and_retryable(env):
     client, _ = signup()
     identifier = create(client)['id']
     document = upload(client, identifier)
-    with patch('app.services.conversation_service.Path.unlink', side_effect=PermissionError('not permitted')):
+    with patch('app.services.document_storage.Path.unlink', side_effect=PermissionError('not permitted')):
         result = client.delete(f'/api/v1/conversations/{identifier}')
     assert result.status_code == 200 and result.json()['cleanup_pending'] == 1
     assert client.get('/api/v1/documents').json()['documents'] == []
@@ -256,6 +261,39 @@ def test_deletion_rollback_keeps_transcripts_and_files(env):
     assert client.get(f'/api/v1/conversations/{identifier}/messages').json()['messages']
 
 
+@pytest.mark.parametrize('bulk', [False, True])
+def test_document_delete_retains_cleanup_record_until_unlink_succeeds(env, bulk):
+    client, _ = signup()
+    identifier = create(client)['id']
+    document_id = upload(client, identifier)
+    with env[0]() as db:
+        path = Path(settings.STORAGE_DIR) / db.get(Document, document_id).stored_filename
+    route = f'/api/v1/documents/{"chat/" + identifier if bulk else document_id}'
+
+    with patch('app.services.document_storage.Path.unlink', side_effect=PermissionError('cannot unlink')):
+        assert client.delete(route).status_code == 503
+
+    assert path.exists()
+    assert client.get(f'/api/v1/documents/{document_id}').status_code == 404
+    assert client.get('/api/v1/documents').json()['documents'][0]['status'] == 'DELETING'
+    with env[0]() as db:
+        assert db.get(Document, document_id).extracted_text is None
+        assert db.query(DocumentChunk).filter_by(document_id=document_id).count() == 0
+
+    assert client.delete(route).status_code == 200
+    assert not path.exists()
+    assert client.get('/api/v1/documents').json()['documents'] == []
+
+
+def test_upload_without_searchable_text_is_marked_failed(env):
+    client, _ = signup()
+    response = client.post('/api/v1/documents/upload', files={'file': ('blank.txt', b'   ', 'text/plain')})
+    assert response.status_code == 201 and response.json()['status'] == 'PENDING'
+    assert process_next(env[0])
+    documents = client.get('/api/v1/documents').json()['documents']
+    assert [document['status'] for document in documents] == ['FAILED']
+
+
 def test_upload_finishing_after_deletion_is_rejected(env):
     client, user = signup()
     identifier = create(client)['id']
@@ -263,10 +301,11 @@ def test_upload_finishing_after_deletion_is_rejected(env):
         with env[0]() as db:
             ConversationService.delete(db, user['user']['id'], identifier)
         return [{'text': 'Late uploaded text', 'page_number': None}]
-    with patch('app.api.v1.endpoints.documents.DocumentProcessor.extract_text', side_effect=extraction):
-        result = client.post('/api/v1/documents/upload', data={'chat_id': identifier},
-                             files={'file': ('late.txt', b'Late uploaded text', 'text/plain')})
-    assert result.status_code == 404
+    result = client.post('/api/v1/documents/upload', data={'chat_id': identifier},
+                         files={'file': ('late.txt', b'Late uploaded text', 'text/plain')})
+    assert result.status_code == 201
+    with patch('app.services.document_processor.DocumentProcessor.extract_text', side_effect=extraction):
+        assert process_next(env[0])
     with env[0]() as db:
         assert db.query(Document).filter_by(chat_id=identifier).count() == 0
         assert db.query(DocumentChunk).count() == 0

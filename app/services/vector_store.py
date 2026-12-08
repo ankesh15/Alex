@@ -1,121 +1,98 @@
 import math
-from typing import List, Dict, Any, Optional
-from sqlalchemy.orm import Session
+
+from fastapi import HTTPException
+from sqlalchemy import or_
+from sqlalchemy.orm import Session, load_only
+
+from app.config import settings
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
+from app.services.authorization import documents_in_active_conversations, personal_documents, workspace_chat_ids
 from app.services.embedding_service import EmbeddingService
-from app.config import settings
-from app.services.authorization import active_documents
+from app.services.retrieval_types import RetrievalFilters
 
 
-def _cosine_distance_python(v1: List[float], v2: List[float]) -> float:
-    """Compute cosine distance in pure Python for non-pgvector environments (e.g. SQLite tests).
-    0.0 = identical vectors, 1.0 = orthogonal, 2.0 = opposite.
-    """
-    dot = sum(a * b for a, b in zip(v1, v2))
-    norm1 = math.sqrt(sum(a * a for a in v1))
-    norm2 = math.sqrt(sum(b * b for b in v2))
-    if norm1 == 0 or norm2 == 0:
-        return 1.0
-    cosine_sim = dot / (norm1 * norm2)
-    # Cosine distance = 1 - cosine similarity
-    return max(0.0, 1.0 - cosine_sim)
+def candidate_query(db: Session, user_id: str, document_id: str | None, chat_id: str | None,
+                    filters: RetrievalFilters | None, workspace_id: str | None = None):
+    """One ownership predicate shared by both retrieval arms."""
+    if not user_id:
+        raise HTTPException(401, "Authentication required.")
+    query = (db.query(DocumentChunk, Document).join(Document, DocumentChunk.document_id == Document.id)
+             .filter(Document.status == "READY", Document.user_id == user_id,
+                     documents_in_active_conversations(user_id)))
+    if chat_id:
+        query = query.filter(Document.chat_id == chat_id)
+    if workspace_id:
+        query = query.filter(Document.chat_id.in_(workspace_chat_ids(workspace_id, user_id)))
+    elif not chat_id and not document_id:
+        query = query.filter(personal_documents(user_id))
+    if document_id:
+        query = query.filter(Document.id == document_id)
+    if filters:
+        if filters.document_ids:
+            query = query.filter(Document.id.in_(filters.document_ids))
+        if filters.file_types:
+            query = query.filter(Document.file_type.in_(filters.file_types))
+        if filters.filename:
+            query = query.filter(Document.filename.icontains(filters.filename, autoescape=True))
+        if filters.section:
+            query = query.filter(DocumentChunk.section.icontains(filters.section, autoescape=True))
+        if filters.author:
+            author = Document.source_metadata["author"].as_string()
+            query = query.filter(author.icontains(filters.author, autoescape=True))
+        if filters.page_from is not None:
+            query = query.filter(DocumentChunk.page_number >= filters.page_from)
+        if filters.page_to is not None:
+            query = query.filter(DocumentChunk.page_number <= filters.page_to)
+    return query
+
+
+def evidence_columns():
+    return (
+        load_only(Document.filename, Document.file_type, Document.source_metadata),
+        load_only(DocumentChunk.document_id, DocumentChunk.content, DocumentChunk.page_number, DocumentChunk.section,
+                  DocumentChunk.location, DocumentChunk.index_version),
+    )
+
+
+def pack_evidence(chunk, document, distance):
+    return {"chunk_id": chunk.id, "document_id": chunk.document_id, "filename": document.filename,
+            "file_type": document.file_type, "content": chunk.content, "page_number": chunk.page_number,
+            "section": chunk.section, "location": chunk.location, "index_version": chunk.index_version,
+            "metadata": document.source_metadata or {}, "distance": distance,
+            "similarity_score": max(0.0, round(1 - distance, 4)) if distance is not None else 0.0}
+
+
+def vector_candidates(query):
+    return query.filter(DocumentChunk.embedding.is_not(None),
+                        or_(Document.index_model.is_(None), Document.index_model == settings.EMBEDDING_MODEL))
+
+
+def _cosine_distance_python(left, right) -> float:
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    norm = math.sqrt(sum(a * a for a in left) * sum(b * b for b in right))
+    return max(0.0, 1.0 - dot / norm) if norm else 1.0
 
 
 class VectorStoreService:
-    """
-    Vector retrieval service using pgvector cosine distance.
-    Includes in-memory Python fallback for SQLite test suites.
-    Joins DocumentChunk with Document to return full citation metadata.
-    Only retrieves chunks from READY documents.
-    """
-
     @classmethod
-    def search(
-        cls,
-        db: Session,
-        query: str,
-        document_id: Optional[str] = None,
-        chat_id: Optional[str] = None,
-        top_k: Optional[int] = None,
-        *, user_id: str
-    ) -> List[Dict[str, Any]]:
-        if not user_id:
-            from fastapi import HTTPException
-            raise HTTPException(status_code=401, detail="Authentication required.")
-        if not query or not query.strip():
+    def search(cls, db: Session, query: str, document_id: str | None = None, chat_id: str | None = None,
+               top_k: int | None = None, *, user_id: str, filters: RetrievalFilters | None = None,
+               workspace_id: str | None = None) -> list[dict]:
+        authorized = vector_candidates(candidate_query(db, user_id, document_id, chat_id, filters, workspace_id))
+        if not query.strip():
             return []
-
-        limit_k = top_k if top_k is not None else settings.RAG_TOP_K
-        query_vector = EmbeddingService.embed_text(query)
-
-        dialect_name = db.bind.dialect.name if db.bind else "postgresql"
-
-        if dialect_name == "postgresql":
-            # PostgreSQL pgvector native cosine distance search
-            distance_expr = DocumentChunk.embedding.cosine_distance(query_vector)
-            query_stmt = (
-                db.query(DocumentChunk, Document, distance_expr.label("distance"))
-                .join(Document, DocumentChunk.document_id == Document.id)
-                .filter(Document.status == "READY", Document.user_id == user_id, *active_documents(user_id))
-            )
-
-            if chat_id:
-                query_stmt = query_stmt.filter(Document.chat_id == chat_id)
-
-            if document_id:
-                query_stmt = query_stmt.filter(DocumentChunk.document_id == document_id)
-
-            results = query_stmt.order_by(distance_expr.asc()).limit(limit_k).all()
-
-            output = []
-            for chunk, doc, dist in results:
-                d_val = float(dist) if dist is not None else 0.0
-                sim_score = max(0.0, round(1.0 - d_val, 4))
-                output.append({
-                    "chunk_id": chunk.id,
-                    "document_id": chunk.document_id,
-                    "filename": doc.filename,
-                    "file_type": doc.file_type,
-                    "content": chunk.content,
-                    "page_number": chunk.page_number,
-                    "distance": round(d_val, 4),
-                    "similarity_score": sim_score
-                })
-            return output
+        limit = settings.RAG_TOP_K if top_k is None else top_k
+        vector = EmbeddingService.embed_query(query, user_id)
+        if db.get_bind().dialect.name == "postgresql":
+            distance = DocumentChunk.embedding.cosine_distance(vector)
+            results = (authorized.options(*evidence_columns()).add_columns(distance)
+                       .order_by(distance, DocumentChunk.id).limit(limit).all())
         else:
-            # Fallback for SQLite in-memory test environment
-            query_stmt = (
-                db.query(DocumentChunk, Document)
-                .join(Document, DocumentChunk.document_id == Document.id)
-                .filter(Document.status == "READY", Document.user_id == user_id, *active_documents(user_id))
-            )
-            if chat_id:
-                query_stmt = query_stmt.filter(Document.chat_id == chat_id)
-            if document_id:
-                query_stmt = query_stmt.filter(DocumentChunk.document_id == document_id)
-            all_records = query_stmt.all()
-
-            scored_chunks = []
-            for chunk, doc in all_records:
-                if chunk.embedding is not None:
-                    emb_list = list(chunk.embedding) if not isinstance(chunk.embedding, list) else chunk.embedding
-                    dist = _cosine_distance_python(query_vector, emb_list)
-                    scored_chunks.append((chunk, doc, dist))
-
-            scored_chunks.sort(key=lambda x: x[2])
-            top_results = scored_chunks[:limit_k]
-
-            return [
-                {
-                    "chunk_id": chunk.id,
-                    "document_id": chunk.document_id,
-                    "filename": doc.filename,
-                    "file_type": doc.file_type,
-                    "content": chunk.content,
-                    "page_number": chunk.page_number,
-                    "distance": round(float(dist), 4),
-                    "similarity_score": max(0.0, round(1.0 - float(dist), 4))
-                }
-                for chunk, doc, dist in top_results
-            ]
+            documents = load_only(Document.filename, Document.file_type, Document.source_metadata)
+            results = [(chunk, doc, _cosine_distance_python(vector, chunk.embedding))
+                       for chunk, doc in authorized.options(documents).all()]
+            results.sort(key=lambda row: (row[2], row[0].id))
+            results = results[:limit]
+        return [pack_evidence(chunk, document, float(distance)) for chunk, document, distance in results
+                if distance is not None and math.isfinite(distance)]

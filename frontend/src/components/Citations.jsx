@@ -1,39 +1,27 @@
 import React from 'react';
-import { FileText } from 'lucide-react';
+import { ArrowUpRight, FileText, Globe } from 'lucide-react';
 
-export default function Citations({ citations }) {
-  if (!citations || citations.length === 0) {
-    return null;
-  }
-
-  return (
-    <div className="mt-5 pt-4 border-t border-slate-100">
-      <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2 flex items-center space-x-1">
-        <span>Sources · {citations.length}</span>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        {citations.map((cite, index) => {
-          const matchPercent = Number.isFinite(cite.relevance_score) ? Math.round(Math.max(0, Math.min(1, cite.relevance_score)) * 100) : null;
-          return (
-            <div
-              key={`${cite.filename}-${cite.page_number || 'full'}-${index}`}
-              className="inline-flex items-center space-x-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-left min-w-0"
-            >
-              <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-slate-800 truncate" title={cite.filename}>
-                  {cite.filename}
-                </div>
-                <div className="text-xs text-slate-500">
-                  {cite.page_number ? `Page ${cite.page_number}` : 'Document reference'}
-                  {matchPercent > 0 && ` • ${matchPercent}% similarity`}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+export default function Citations({ citations, onSelect }) {
+  if (!citations?.length) return null;
+  return <section className="answer-sources" aria-label="Answer sources">
+    <h3>Sources <span>{citations.length}</span></h3>
+    <div>
+      {citations.map((source, index) => {
+        const web = source.source_type === 'web';
+        const Icon = web ? Globe : FileText;
+        const matchPercent = Number.isFinite(source.relevance_score)
+          ? Math.round(Math.max(0, Math.min(1, source.relevance_score)) * 100) : null;
+        return <button type="button" key={source.chunk_id || `${source.filename}-${index}`} onClick={() => onSelect?.(source)}
+          className="answer-source-card">
+          <span className="source-icon"><Icon size={15} aria-hidden="true" /></span>
+          <span className="source-card-text">
+            <strong title={source.filename}>{source.label && `${source.label} · `}{source.filename}</strong>
+            <small>{web ? 'Public web source' : source.page_number ? `Page ${source.page_number}` : 'Document reference'}
+              {matchPercent > 0 && ` · ${matchPercent}% similarity`}</small>
+            {source.section && <small title={source.section}>{source.section}</small>}
+          </span><ArrowUpRight size={14} aria-hidden="true" />
+        </button>;
+      })}
     </div>
-  );
+  </section>;
 }

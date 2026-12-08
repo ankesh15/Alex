@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import MagicMock
 from langchain_core.messages import AIMessage
 from sqlalchemy import create_engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -51,14 +52,14 @@ def test_build_context_formatting():
         }
     ]
     context = RAGService.build_context(chunks)
-    assert "SOURCE 1" in context
-    assert "Document: quantum_computing.pdf" in context
-    assert "Page: 3" in context
+    assert "\"source\": \"S1\"" in context
+    assert "quantum_computing.pdf" in context
+    assert "\"page\": 3" in context
     assert "Qubits exhibit superposition and entanglement." in context
 
-    assert "SOURCE 2" in context
-    assert "Document: notes.txt" in context
-    assert "Page: N/A" in context
+    assert "\"source\": \"S2\"" in context
+    assert "notes.txt" in context
+    assert "\"page\": null" in context
     assert "Quantum decoherence occurs due to thermal noise." in context
 
 
@@ -165,7 +166,7 @@ def test_build_citations():
     assert citations[0]["relevance_score"] == 0.88
 
 
-def test_log_audit_records_successfully(db_session):
+def test_stateless_audit_records_metrics_without_private_text(db_session):
     task_id = "test-task-123"
     RAGService.log_audit(
         db=db_session,
@@ -183,4 +184,15 @@ def test_log_audit_records_successfully(db_session):
     assert log.prompt_tokens == 20
     assert log.completion_tokens == 10
     assert log.total_tokens == 30
-    assert "Alex is an AI" in log.output_result
+    assert log.input_data is None and log.output_result is None
+
+
+def test_audit_storage_errors_do_not_log_sql_parameters(db_session, monkeypatch, caplog):
+    def fail_commit():
+        raise SQLAlchemyError("INSERT failed with values containing a private question")
+
+    monkeypatch.setattr(db_session, "commit", fail_commit)
+    RAGService.log_audit(db_session, "failed-audit", "a private question", "a private answer")
+
+    assert "failed-audit (SQLAlchemyError)" in caplog.text
+    assert "private question" not in caplog.text

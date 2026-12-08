@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { fetchCurrentUser, signIn, signUp, signOut, clearAuthSession } from '../services/api';
+import { fetchCurrentUser, signIn, signUp, signOut } from '../services/api';
 
 const AuthContext = createContext(null);
 export const useAuth = () => useContext(AuthContext);
@@ -14,7 +14,7 @@ export function AuthProvider({ children }) {
     setError(null);
     try {
       const data = await fetchCurrentUser();
-      setUser(data.user);
+      if (data) setUser(data.user);
     } catch (err) {
       setUser(null);
       if (err.status !== 401) setError(err.message);
@@ -24,21 +24,21 @@ export function AuthProvider({ children }) {
   };
 
   useEffect(() => {
-    let active = true;
-    const expired = () => { clearAuthSession(); setUser(null); setError(null); };
+    const bootstrapRequest = new AbortController();
+    const expired = () => { setUser(null); setError(null); };
     window.addEventListener('alex:unauthorized', expired);
     const bootstrap = async () => {
       try {
-        const data = await fetchCurrentUser();
-        if (active) setUser(data.user);
+        const data = await fetchCurrentUser(bootstrapRequest.signal);
+        if (data && !bootstrapRequest.signal.aborted) setUser(data.user);
       } catch (err) {
-        if (active && err.status !== 401) setError(err.message);
+        if (!bootstrapRequest.signal.aborted && err.status !== 401) setError(err.message);
       } finally {
-        if (active) setLoading(false);
+        if (!bootstrapRequest.signal.aborted) setLoading(false);
       }
     };
     bootstrap();
-    return () => { active = false; window.removeEventListener('alex:unauthorized', expired); };
+    return () => { bootstrapRequest.abort(); window.removeEventListener('alex:unauthorized', expired); };
   }, []);
 
   const authenticate = async (mode, email, password) => {

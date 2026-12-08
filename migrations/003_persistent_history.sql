@@ -11,7 +11,7 @@ DO $$ BEGIN
 END $$;
 -- Populate display titles only for authenticated owners; NULL owners remain quarantined.
 UPDATE conversations AS c SET title = COALESCE((
-    SELECT LEFT(regexp_replace(t.question, '\s+', ' ', 'g'), 80)
+    SELECT LEFT(btrim(regexp_replace(t.question, '[[:space:]]+', ' ', 'g')), 80)
     FROM conversation_turns AS t WHERE t.conversation_id = c.id AND t.user_id = c.user_id
     ORDER BY t.turn_number ASC LIMIT 1
 ), c.title)

@@ -62,7 +62,7 @@ def test_rag_agent_successful_workflow(db_session):
 
     mock_llm = MagicMock()
     mock_llm.invoke.return_value = AIMessage(
-        content="Raft is an understandable consensus algorithm alternative to Paxos.",
+        content="Raft is an understandable consensus algorithm alternative to Paxos. [S1]",
         usage_metadata={"input_tokens": 40, "output_tokens": 12, "total_tokens": 52}
     )
 
@@ -143,7 +143,7 @@ def test_rag_agent_document_specific_filter(db_session):
 
     mock_llm = MagicMock()
     mock_llm.invoke.return_value = AIMessage(
-        content="Mitochondria produce energy via ATP synthesis.",
+        content="Mitochondria produce energy via ATP synthesis. [S1]",
         usage_metadata={"input_tokens": 30, "output_tokens": 10, "total_tokens": 40}
     )
 

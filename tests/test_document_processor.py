@@ -1,7 +1,7 @@
 import os
 import tempfile
 import pytest
-import fitz
+import pymupdf
 import docx
 from app.services.document_processor import DocumentProcessor
 
@@ -11,7 +11,7 @@ def test_pdf_extraction_multi_page():
         tmp_path = tmp.name
 
     try:
-        doc = fitz.open()
+        doc = pymupdf.open()
         p1 = doc.new_page()
         p1.insert_text((50, 50), "Hello from Page 1 of PDF")
 
