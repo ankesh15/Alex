@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, ArrowRight, BookOpen, FileStack, Search, Telescope } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BookOpen, FileStack, FileText, Search, Telescope } from 'lucide-react';
 import { Brand, Button } from '../components/ui';
 import { follow } from '../state/routes';
 
@@ -25,34 +25,80 @@ export function ResearchArtwork() {
   </div>;
 }
 
+function ResearchPreview() {
+  return <figure className="landing-preview" aria-labelledby="sample-label">
+    <figcaption className="landing-preview-bar">
+      <span className="landing-preview-mode"><BookOpen size={16} aria-hidden="true" />Document Research</span>
+      <span id="sample-label">Sample research</span>
+    </figcaption>
+    <div className="landing-preview-body">
+      <div className="landing-preview-exchange">
+        <p className="landing-label">Question</p>
+        <p className="landing-preview-question">What changed after the wetland restoration?</p>
+        <div className="landing-preview-answer">
+          <p className="landing-label">Answer</p>
+          <p>Median nitrate fell from <strong>4.8 to 2.9 mg/L</strong> at the restored site over two years. The upstream site showed little change. <sup><a className="landing-citation" href="#sample-source" aria-label="Read sample source 1">1</a></sup></p>
+        </div>
+      </div>
+      <aside className="landing-preview-source" id="sample-source" aria-label="Sample source 1" tabIndex={-1}>
+        <p className="landing-label">Source</p>
+        <div className="landing-preview-file">
+          <span className="landing-source-number" aria-hidden="true">1</span>
+          <div><p>Willow Creek Monitoring Report.pdf</p><p>Page 12</p></div>
+        </div>
+        <blockquote>“At the restored reach, median nitrate fell from <mark>4.8 to 2.9 mg/L</mark> between spring 2022 and spring 2024. The upstream comparison site showed little change.”</blockquote>
+      </aside>
+    </div>
+  </figure>;
+}
+
+const workflowSteps = [
+  [FileText, 'Upload your sources', 'Add PDFs, Word documents (.docx), or text files to your workspace.'],
+  [Search, 'Ask and verify', 'Ask a question across your documents, then open a citation to read the passage behind the answer.'],
+  [Telescope, 'Investigate and report', 'Use Deep Research to investigate further, then export a cited report as Markdown or PDF.'],
+];
+
 export function Landing({ navigate, signedIn }) {
   const destination = signedIn ? '/app' : '/register';
-  return <div className="entrance">
-    <EntranceHeader navigate={navigate} action={<nav className="flex items-center gap-2" aria-label="Account">
+  const action = signedIn ? 'Open workspace' : 'Create an account';
+  return <div className="entrance landing" id="top">
+    <a href="#main-content" className="skip-link">Skip to content</a>
+    <EntranceHeader navigate={navigate} action={<nav className="landing-account" aria-label="Account">
       {!signedIn && <Button asChild variant="ghost"><RouteLink to="/login" navigate={navigate}>Sign in</RouteLink></Button>}
-      <Button asChild><RouteLink to={destination} navigate={navigate}>{signedIn ? 'Open workspace' : 'Get started'}<ArrowRight size={15} /></RouteLink></Button>
+      <Button asChild><RouteLink to={destination} navigate={navigate}>{action}<ArrowRight size={15} aria-hidden="true" /></RouteLink></Button>
     </nav>} />
-    <main id="main-content" className="landing-main">
-      <section className="landing-hero">
+    <main id="main-content" className="landing-main" tabIndex={-1}>
+      <section className="landing-hero" aria-labelledby="landing-title">
         <div className="landing-copy">
-          <h1>Good questions.<br /><em>Better research.</em></h1>
-          <p>Bring your documents, questions, and evidence together. ALEX helps you explore a topic, trace an answer to its source, and turn your findings into a report.</p>
-          <Button asChild size="lg"><RouteLink to={destination} navigate={navigate}>{signedIn ? 'Open workspace' : 'Create an account'}<ArrowRight size={18} /></RouteLink></Button>
+          <p className="landing-kicker landing-label">AI research workspace</p>
+          <h1 id="landing-title">Research you <em>can trace.</em></h1>
+          <p className="landing-intro">Ask questions across your documents, see the evidence behind each answer, and turn your findings into a cited report.</p>
+          <div className="landing-actions">
+            <Button asChild size="lg"><RouteLink to={destination} navigate={navigate}>{action}<ArrowRight size={17} aria-hidden="true" /></RouteLink></Button>
+            <a href="#how-it-works" className="landing-workflow-link">See how it works <ArrowDown size={15} aria-hidden="true" /></a>
+          </div>
         </div>
-        <ResearchArtwork />
+        <ResearchPreview />
       </section>
-      <section className="landing-features" aria-label="What you can do with ALEX">
-        {[
-          [BookOpen, 'Read with context', 'Ask questions across your documents and open citations beside the answer.'],
-          [Telescope, 'Investigate a question', 'Follow the stages of Deep Research, from planning to checking evidence.'],
-          [FileStack, 'Keep findings together', 'Group chats, documents, and notes in workspaces. Export research as Markdown or PDF.'],
-        ].map(([Icon, title, description]) => <article key={title}>
-          <span className="page-mark"><Icon size={19} aria-hidden="true" /></span>
-          <h2>{title}</h2><p>{description}</p>
-        </article>)}
+      <section className="landing-workflow" id="how-it-works" aria-labelledby="workflow-title" tabIndex={-1}>
+        <h2 id="workflow-title">How it works</h2>
+        <ol className="landing-steps" role="list">
+          {workflowSteps.map(([Icon, title, description], index) => <li key={title}>
+            <div className="landing-step-marker" aria-hidden="true">
+              <Icon size={21} strokeWidth={1.6} />
+              <span>0{index + 1}</span>
+            </div>
+            <h3>{title}</h3>
+            <p>{description}</p>
+          </li>)}
+        </ol>
+      </section>
+      <section className="landing-closing" aria-labelledby="closing-title">
+        <h2 id="closing-title">Start with a question</h2>
+        <Button asChild size="lg"><RouteLink to={destination} navigate={navigate}>{action}<ArrowRight size={17} aria-hidden="true" /></RouteLink></Button>
       </section>
     </main>
-    <footer className="entrance-footer"><Brand /><span>AI research workspace</span></footer>
+    <footer className="entrance-footer"><Brand size="sm" /><a href="#top">Back to top <ArrowUp size={14} aria-hidden="true" /></a></footer>
   </div>;
 }
 

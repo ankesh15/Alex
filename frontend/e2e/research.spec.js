@@ -191,18 +191,45 @@ test('editing the next draft while the first conversation is created preserves i
 });
 
 test('public routes and mobile drawers, keyboard navigation, and theme persistence', async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: /Good questions.*Better research/ })).toBeVisible();
-  if (process.env.ALEX_CAPTURE_UI) await page.screenshot({ path: testInfo.outputPath('landing-mobile.png'), fullPage: true });
+  await expect(page.getByRole('heading', { name: 'Research you can trace.', exact: true })).toBeVisible();
+  for (const [name, width, height] of [['desktop', 1440, 1000], ['tablet', 834, 1194], ['mobile', 390, 844]]) {
+    await page.setViewportSize({ width, height });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    if (process.env.ALEX_CAPTURE_UI) {
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: testInfo.outputPath(`landing-${name}.png`), fullPage: true });
+    }
+  }
   await page.setViewportSize({ width: 320, height: 720 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await page.setViewportSize({ width: 390, height: 844 });
+
+  await page.getByRole('link', { name: 'See how it works' }).press('Enter');
+  await expect(page).toHaveURL(/#how-it-works$/);
+  await expect(page.getByRole('heading', { name: 'How it works' })).toBeInViewport();
+  await page.getByRole('link', { name: 'Read sample source 1' }).click();
+  await expect(page).toHaveURL(/#sample-source$/);
+  await expect(page.getByRole('complementary', { name: 'Sample source 1' })).toBeInViewport();
+
+  await page.getByRole('link', { name: 'Sign in', exact: true }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('heading', { name: 'Sign in to ALEX' })).toBeVisible();
+  await page.goto('/');
+  await page.getByRole('navigation', { name: 'Account' }).getByRole('link', { name: 'Create an account' }).click();
+  await expect(page).toHaveURL(/\/register$/);
+  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+
   await page.goto('/missing');
   await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
   await page.getByRole('link', { name: 'Back to home' }).click();
   await expect(page).toHaveURL(/\/$/);
   await signUp(page, `mobile-${randomUUID()}@example.test`);
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: 'Open workspace', exact: true })).toHaveCount(3);
+  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Account' }).getByRole('link', { name: 'Open workspace' }).click();
+  await expect(page).toHaveURL(/\/app$/);
 
   await page.getByRole('button', { name: 'Toggle sidebar' }).click();
   await expect(page.getByRole('dialog', { name: 'Workspace sidebar' })).toBeVisible();
